@@ -1,0 +1,209 @@
+export type Role = "system" | "user" | "assistant" | "tool";
+
+export interface ToolCall {
+  id: string;
+  name: string;
+  args: Record<string, unknown>;
+}
+
+export interface ToolResult {
+  callId: string;
+  name: string;
+  ok: boolean;
+  /** The only thing the model is guaranteed to see. Keep it small. */
+  summary: string;
+  error?: string;
+  durationMs: number;
+  truncated?: boolean;
+  artifactPath?: string;
+}
+
+export interface ModelMessage {
+  role: Role;
+  content: string;
+  toolCalls?: ToolCall[];
+  toolName?: string;
+}
+
+/** A persisted conversation message. */
+export interface Message extends ModelMessage {
+  id: string;
+  createdAt: Date;
+  tokens?: number;
+}
+
+export interface Usage {
+  promptTokens?: number;
+  completionTokens?: number;
+}
+
+export interface ModelSpec {
+  name: string;
+  family?: string;
+  parameterSize?: string;
+  quantization?: string;
+  sizeBytes: number;
+  contextLength: number;
+  layers?: number;
+  kvHeads?: number;
+  headDim?: number;
+  embeddingLength?: number;
+}
+
+export interface Citation {
+  title?: string;
+  url: string;
+  fetchedAt: Date;
+  stale: boolean;
+}
+
+export type MemoryKind = "episode" | "fact" | "preference" | "procedure" | "insight" | "error";
+
+export interface Memory {
+  id: string;
+  kind: MemoryKind;
+  content: string;
+  importance: number;
+  confidence: number;
+  sourceUrl?: string;
+  createdAt: Date;
+  lastUsedAt?: Date;
+  useCount: number;
+  sessionId?: string;
+  embedding?: Float32Array;
+}
+
+export type KnowledgeKind = "volatile" | "web_fact" | "reference" | "personal" | "procedure";
+
+export interface KnowledgeEntry {
+  id: string;
+  claim: string;
+  kind: KnowledgeKind;
+  sourceUrl?: string;
+  sourceTitle?: string;
+  fetchedAt: Date;
+  verifiedAt: Date;
+  ttlSeconds: number;
+  confidence: number;
+  supersededBy?: string;
+  useCount: number;
+  embedding?: Float32Array;
+}
+
+export interface AgentProfile {
+  agentName: string;
+  userName: string;
+  persona: string;
+}
+
+export interface Persona {
+  id: string;
+  name: string;
+  prompt: string;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface ProfileState {
+  profile: AgentProfile;
+  activePersonaId: string;
+}
+
+export type FeedbackRating = "good" | "bad";
+
+/** A completed turn plus the memories and evidence it leaned on. */
+export interface TurnRecord {
+  id: string;
+  sessionId: string;
+  model: string;
+  userText: string;
+  assistantText: string;
+  memoryIds: string[];
+  knowledgeIds: string[];
+  rating?: FeedbackRating;
+  note?: string;
+  createdAt: Date;
+  ratedAt?: Date;
+}
+
+export interface ModelStat {
+  model: string;
+  tasks: number;
+  wins: number;
+  toolPassRate: number;
+  updatedAt: Date;
+}
+
+export type InstructionScope = "global" | "agent" | "session";
+
+export interface InstructionSet {
+  id: string;
+  scope: InstructionScope;
+  name: string;
+  content: string;
+  priority: number;
+  enabled: boolean;
+  /** Set for session-scoped instructions; ignored for global and agent scopes. */
+  sessionId?: string;
+  createdAt?: Date;
+  updatedAt?: Date;
+}
+
+export interface SearchResult {
+  title: string;
+  url: string;
+  snippet: string;
+  provider: string;
+}
+
+export interface PageContent {
+  url: string;
+  title: string;
+  markdown: string;
+  fetchedAt: Date;
+  truncated: boolean;
+}
+
+export interface SkillIndexEntry {
+  name: string;
+  description: string;
+  path: string;
+  enabled: boolean;
+}
+
+export type Permission = "read" | "write" | "network" | "shell" | "memory" | "dangerous";
+
+export interface ToolManifest {
+  name: string;
+  title: string;
+  description: string;
+  parameters: Record<string, unknown>;
+  permissions: Permission[];
+  timeoutMs: number;
+  maxOutputChars: number;
+  examples?: string[];
+}
+
+export interface ToolSchema {
+  name: string;
+  description: string;
+  parameters: Record<string, unknown>;
+}
+
+export interface ContextReport {
+  numCtx: number;
+  used: number;
+  sections: Record<string, number>;
+  omittedHistory: number;
+  memoryHits: number;
+  evidenceHits: number;
+  toolCount: number;
+}
+
+export interface HardwareProfile {
+  totalRamBytes: number;
+  cpuModel: string;
+  platform: string;
+  arch: string;
+  cores: number;
+}

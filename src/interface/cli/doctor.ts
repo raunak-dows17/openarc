@@ -1,0 +1,135 @@
+import { statSync } from "node:fs";
+import { loadConfig } from "../../adapters/config/TomlConfig";
+import { SystemProfiler } from "../../adapters/config/SystemProfiler";
+import { OllamaChatModel } from "../../adapters/llm/ollama/OllamaChatModel";
+import { OllamaEmbedder } from "../../adapters/llm/ollama/OllamaEmbedder";
+import { Database } from "../../adapters/persistence/sqlite/Database";
+import { SqliteKnowledgeLedger } from "../../adapters/persistence/sqlite/SqliteKnowledgeLedger";
+import { SqliteLearningStore } from "../../adapters/persistence/sqlite/SqliteLearningStore";
+import { SqliteMemoryStore } from "../../adapters/persistence/sqlite/SqliteMemoryStore";
+import { DuckDuckGoSearch } from "../../adapters/search/DuckDuckGoSearch";
+import { toMessage } from "../../domain/errors";
+import { planContext } from "../../domain/value-objects/SystemBudget";
+import { VERSION } from "../../version";
+import { bytes, heading, row, style } from "./style";
+
+export async function runDoctor(options: { model?: string } = {}): Promise<number> {
+  const lines: string[] = [];
+  lines.push(`${style.bold(`openarc ${VERSION}`)} ${style.dim("— doctor")}`);
+
+  const config = loadConfig();
+  const hardware = new SystemProfiler().profile();
+
+  lines.push(heading("system"));
+  lines.push(row("machine", `${hardware.cpuModel} · ${bytes(hardware.totalRamBytes)} · ${hardware.platform} ${hardware.arch}`));
+  lines.push(row("node", process.version));
+  lines.push(row("home", config.paths.home));
+
+  lines.push(heading("ollama"));
+  lines.push(row("endpoint", config.model.baseUrl));
+  const ollama = new OllamaChatModel(config.model.baseUrl);
+
+  let installed: Array<{ name: string; sizeBytes: number; parameters?: string; family?: string }> = [];
+  try {
+    installed = await ollama.listModels();
+    lines.push(row("status", style.green(`up · ${installed.length} model(s)`)));
+  } catch (error) {
+    lines.push(row("status", style.red("down")));
+    lines.push(row("error", toMessage(error)));
+    lines.push("");
+    lines.push(style.yellow("Start Ollama with `ollama serve`, then run this again."));
+    console.log(lines.join("\n"));
+    return 1;
+  }
+
+  if (installed.length === 0) {
+    lines.push(row("models", style.yellow("none installed")));
+    lines.push("");
+    lines.push(style.yellow("Install one with `ollama pull qwen3:8b` (about 5 GB)."));
+    console.log(lines.join("\n"));
+    return 1;
+  }
+
+  const wanted =
+    options.model ||
+    config.model.name ||
+    installed.find((model) => model.name === "qwen3:8b")?.name ||
+    installed[0]?.name;
+  const chosen = installed.find((model) => model.name === wanted) ?? installed[0];
+
+  if (chosen) {
+    try {
+      const spec = await ollama.describe(chosen.name);
+      const plan = planContext(hardware, spec, config.model.contextWindow);
+      lines.push(
+        row(
+          "model",
+          `${style.cyan(spec.name)} · ${bytes(spec.sizeBytes)}${spec.parameterSize ? ` · ${spec.parameterSize}` : ""}${spec.family ? ` · ${spec.family}` : ""}`,
+        ),
+      );
+      lines.push(row("context", `${plan.numCtx} tokens · kv ${(plan.kvBytesPerToken / 1024).toFixed(0)} KB/token`));
+      lines.push(row("why", style.dim(plan.rationale)));
+    } catch (error) {
+      lines.push(row("model", style.red(`could not inspect ${chosen.name}: ${toMessage(error)}`)));
+    }
+  }
+
+  lines.push(row("installed", installed.map((model) => model.name).join(", ")));
+
+  const embedder = new OllamaEmbedder(config.model.baseUrl, config.embed.model);
+  const embedderReady = config.embed.enabled ? await embedder.available() : false;
+  lines.push(
+    row(
+      "embeddings",
+      embedderReady
+        ? style.green(`${config.embed.model} · ready`)
+        : style.yellow(`${config.embed.model} · not ready (keyword search only)`) +
+          `\n${" ".repeat(16)}${style.dim(`ollama pull ${config.embed.model}`)}`,
+    ),
+  );
+
+  lines.push(heading("memory"));
+  try {
+    const db = new Database(config.paths.db);
+    const memory = new SqliteMemoryStore(db);
+    const knowledge = new SqliteKnowledgeLedger(db);
+    const learning = new SqliteLearningStore(db);
+    const memoryStats = await memory.stats();
+    const knowledgeStats = await knowledge.stats();
+    const feedback = await learning.feedbackStats();
+    const models = await learning.modelStats();
+    db.close();
+    const size = statSync(config.paths.db).size;
+    lines.push(row("memories", `${memoryStats.count} · ${Object.entries(memoryStats.byKind).filter(([, count]) => count > 0).map(([kind, count]) => `${kind} ${count}`).join(", ") || "empty"}`));
+    lines.push(row("knowledge", `${knowledgeStats.count} · ${knowledgeStats.fresh} fresh · ${knowledgeStats.stale} stale`));
+    lines.push(row("feedback", `${feedback.good} good · ${feedback.bad} bad · ${feedback.unrated} unrated`));
+    if (models[0]) {
+      lines.push(
+        row(
+          "best model",
+          `${models[0].model} · ${models[0].wins}/${models[0].tasks} good`,
+        ),
+      );
+    }
+    lines.push(row("database", `${bytes(size)} · ${config.paths.db}`));
+  } catch (error) {
+    lines.push(row("database", style.red(toMessage(error))));
+  }
+
+  lines.push(heading("tools"));
+  try {
+    const started = performance.now();
+    const results = await new DuckDuckGoSearch().search("openarc local agent", { limit: 1 });
+    const elapsed = Math.round(performance.now() - started);
+    lines.push(row("search", style.green(`duckduckgo ok · ${elapsed}ms · ${results.length} result(s)`)));
+  } catch (error) {
+    lines.push(row("search", style.yellow(`duckduckgo unavailable: ${toMessage(error)}`)));
+  }
+  lines.push(row("workspace", config.paths.workspace));
+  lines.push(row("approvals", config.tools.approval));
+
+  lines.push("");
+  lines.push(`${style.green("ready")} ${style.dim("· run `openarc` to start chatting")}`);
+  console.log(lines.join("\n"));
+  return 0;
+}

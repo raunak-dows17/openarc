@@ -1,0 +1,128 @@
+import type {
+  AgentProfile,
+  FeedbackRating,
+  InstructionScope,
+  InstructionSet,
+  Message,
+  ModelStat,
+  PageContent,
+  Persona,
+  ProfileState,
+  SearchResult,
+  ToolCall,
+  ToolManifest,
+  ToolResult,
+  TurnRecord,
+} from "../entities";
+
+export interface SearchProvider {
+  readonly name: string;
+  search(query: string, options?: { limit?: number; signal?: AbortSignal }): Promise<SearchResult[]>;
+}
+
+export interface PageReader {
+  read(url: string, options?: { signal?: AbortSignal }): Promise<PageContent>;
+}
+
+export interface ShellResult {
+  code: number | null;
+  stdout: string;
+  stderr: string;
+  timedOut: boolean;
+  durationMs: number;
+}
+
+export interface ShellRunner {
+  run(
+    command: string,
+    options: { cwd: string; timeoutMs: number; signal?: AbortSignal },
+  ): Promise<ShellResult>;
+}
+
+export interface Workspace {
+  readonly root: string;
+  read(path: string, options?: { offset?: number; limit?: number }): Promise<string>;
+  write(path: string, content: string): Promise<{ bytes: number; path: string }>;
+  edit(path: string, oldText: string, newText: string): Promise<{ replacements: number; path: string }>;
+  list(pattern: string, limit?: number): Promise<string[]>;
+  grep(pattern: string, options?: { glob?: string; limit?: number }): Promise<string[]>;
+}
+
+export interface Clock {
+  now(): Date;
+}
+
+export interface ProfileStore {
+  /** Loads the persisted identity, seeding it from `seed` on first run. */
+  ensure(seed: AgentProfile, at: Date): Promise<ProfileState>;
+  get(): Promise<ProfileState | undefined>;
+  save(profile: AgentProfile, at: Date): Promise<void>;
+  listPersonas(): Promise<Persona[]>;
+  persona(idOrName: string): Promise<Persona | undefined>;
+  savePersona(persona: Persona): Promise<void>;
+  deletePersona(id: string): Promise<void>;
+  setActivePersona(personaId: string, at: Date): Promise<void>;
+}
+
+export interface InstructionStore {
+  /** Order: priority desc, then name. */
+  list(options?: { scope?: InstructionScope; sessionId?: string }): Promise<InstructionSet[]>;
+  /** Global + agent instructions plus session instructions for this session. */
+  listForSession(sessionId: string): Promise<InstructionSet[]>;
+  save(instruction: InstructionSet): Promise<void>;
+  setEnabled(id: string, enabled: boolean, at: Date): Promise<void>;
+  delete(id: string): Promise<void>;
+}
+
+export interface TraceStore {
+  append(sessionId: string, event: unknown): Promise<void>;
+}
+
+export interface LearningStore {
+  recordTurn(turn: TurnRecord): Promise<void>;
+  byId(turnId: string): Promise<TurnRecord | undefined>;
+  lastTurn(sessionId: string): Promise<TurnRecord | undefined>;
+  /** Returns false when the turn was already rated; feedback is applied once. */
+  rateTurn(turnId: string, rating: FeedbackRating, note: string | undefined, at: Date): Promise<boolean>;
+  recordModelOutcome(model: string, outcome: { win: boolean }, at: Date): Promise<void>;
+  modelStats(): Promise<ModelStat[]>;
+  feedbackStats(): Promise<{ good: number; bad: number; unrated: number }>;
+}
+
+export interface SessionStore {
+  appendMessage(sessionId: string, message: Message): Promise<void>;
+  recentMessages(sessionId: string, limit: number): Promise<Message[]>;
+  newSessionId(): string;
+}
+
+export interface ApprovalRequest {
+  call: ToolCall;
+  manifest: ToolManifest;
+  reason: string;
+}
+
+export type ApprovalDecision = "approve" | "deny" | "always";
+
+export interface ApprovalGateway {
+  request(request: ApprovalRequest): Promise<ApprovalDecision>;
+}
+
+export interface ToolContext {
+  workspace: string;
+  sessionId: string;
+  signal: AbortSignal;
+  now: Date;
+}
+
+export interface Tool {
+  readonly manifest: ToolManifest;
+  parse(input: unknown): unknown;
+  execute(input: unknown, context: ToolContext): Promise<ToolResult>;
+}
+
+export interface Toolbox {
+  register(tool: Tool): void;
+  list(): ToolManifest[];
+  get(name: string): Tool | undefined;
+  run(call: ToolCall, context: ToolContext): Promise<ToolResult>;
+}
