@@ -1,15 +1,19 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { randomUUID } from "node:crypto";
 import { Database } from "../src/adapters/persistence/sqlite/Database";
+import { SqliteInstructionStore } from "../src/adapters/persistence/sqlite/SqliteInstructionStore";
 import { SqliteKnowledgeLedger } from "../src/adapters/persistence/sqlite/SqliteKnowledgeLedger";
 import { SqliteLearningStore } from "../src/adapters/persistence/sqlite/SqliteLearningStore";
+import { SqliteJobStore } from "../src/adapters/persistence/sqlite/SqliteJobStore";
 import { SqliteMemoryStore } from "../src/adapters/persistence/sqlite/SqliteMemoryStore";
+import { SqliteProfileStore } from "../src/adapters/persistence/sqlite/SqliteProfileStore";
 import { SqliteSessionStore, SqliteTraceStore } from "../src/adapters/persistence/sqlite/SqliteSessionStore";
 import { cosine, ftsQuery, recencyScore } from "../src/adapters/persistence/sqlite/vector";
-import type { KnowledgeEntry, Memory } from "../src/domain/entities";
+import type { InstructionSet, Job, KnowledgeEntry, Memory, Persona } from "../src/domain/entities";
 import { TTL_SECONDS } from "../src/domain/value-objects/Freshness";
 
 const NOW = new Date("2026-11-01T12:00:00Z");
@@ -250,6 +254,228 @@ describe("sqlite persistence", () => {
     expect(stat).toMatchObject({ model: "qwen3:8b", tasks: 2, wins: 1 });
 
     expect(await learning.feedbackStats()).toEqual({ good: 1, bad: 0, unrated: 0 });
+  });
+
+  it("seeds the profile once, then reads persisted identity", async () => {
+    const store = new SqliteProfileStore(db);
+    const seed = { agentName: "Arc", userName: "", persona: "calm and precise" };
+
+    const first = await store.ensure(seed, NOW);
+    expect(first.profile).toEqual(seed);
+    expect(first.activePersonaId).toBeTruthy();
+
+    // A changed config is a seed, not an override of live edits.
+    const second = await store.ensure({ ...seed, persona: "different" }, NOW);
+    expect(second.profile.persona).toBe("calm and precise");
+    expect(second.activePersonaId).toBe(first.activePersonaId);
+
+    await store.save({ agentName: "Nova", userName: "Raunak", persona: "ignored" }, NOW);
+    const stored = await store.get();
+    expect(stored?.profile.agentName).toBe("Nova");
+    expect(stored?.profile.userName).toBe("Raunak");
+  });
+
+  it("creates, activates, edits, and deletes personas", async () => {
+    const store = new SqliteProfileStore(db);
+    await store.ensure({ agentName: "Arc", userName: "", persona: "calm" }, NOW);
+
+    const brief: Persona = {
+      id: randomUUID(),
+      name: "Brief",
+      prompt: "answer in one sentence",
+      createdAt: NOW,
+      updatedAt: NOW,
+    };
+    await store.savePersona(brief);
+
+    expect((await store.persona("brief"))?.id).toBe(brief.id);
+    expect(await store.listPersonas()).toHaveLength(2);
+    await expect(
+      store.savePersona({ ...brief, id: randomUUID(), name: "BRIEF" }),
+    ).rejects.toThrow(/already exists/);
+
+    await store.setActivePersona(brief.id, NOW);
+    expect((await store.get())?.profile.persona).toBe("answer in one sentence");
+
+    await store.savePersona({ ...brief, prompt: "one word only", updatedAt: NOW });
+    expect((await store.get())?.profile.persona).toBe("one word only");
+
+    await store.deletePersona(brief.id);
+    expect(await store.persona("Brief")).toBeUndefined();
+  });
+
+  it("stores instructions by scope and filters them per session", async () => {
+    const store = new SqliteInstructionStore(db);
+    const base = {
+      priority: 0,
+      enabled: true,
+      createdAt: NOW,
+      updatedAt: NOW,
+    };
+    const global: InstructionSet = {
+      ...base,
+      id: "i-global",
+      scope: "global",
+      name: "Style",
+      content: "Use metric units.",
+    };
+    const agent: InstructionSet = {
+      ...base,
+      id: "i-agent",
+      scope: "agent",
+      name: "Tone",
+      content: "Be terse.",
+      priority: 5,
+    };
+    const sessionA: InstructionSet = {
+      ...base,
+      id: "i-a",
+      scope: "session",
+      name: "Task A",
+      content: "We are debugging SQLite.",
+      sessionId: "s1",
+    };
+    const sessionB: InstructionSet = {
+      ...base,
+      id: "i-b",
+      scope: "session",
+      name: "Task B",
+      content: "We are writing docs.",
+      sessionId: "s2",
+    };
+    for (const instruction of [global, agent, sessionA, sessionB]) {
+      await store.save(instruction);
+    }
+
+    const forS1 = await store.listForSession("s1");
+    expect(forS1.map((entry) => entry.name)).toEqual(["Tone", "Style", "Task A"]);
+    expect(forS1.find((entry) => entry.name === "Task A")?.sessionId).toBe("s1");
+
+    const onlySessionA = await store.list({ scope: "session", sessionId: "s1" });
+    expect(onlySessionA.map((entry) => entry.id)).toEqual(["i-a"]);
+
+    await store.setEnabled("i-global", false, NOW);
+    const disabled = await store.list({ scope: "global" });
+    expect(disabled[0]?.enabled).toBe(false);
+
+    await store.delete("i-a");
+    expect((await store.listForSession("s1")).map((entry) => entry.id)).toEqual([
+      "i-agent",
+      "i-global",
+    ]);
+  });
+
+  it("migrates a legacy instructions table to include session_id", async () => {
+    const legacyPath = join(dir, "legacy.db");
+    const legacy = new DatabaseSync(legacyPath);
+    legacy.exec(
+      `CREATE TABLE instructions (
+         id TEXT PRIMARY KEY, scope TEXT NOT NULL, name TEXT NOT NULL,
+         content TEXT NOT NULL, priority INTEGER NOT NULL DEFAULT 0,
+         enabled INTEGER NOT NULL DEFAULT 1,
+         created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+       )`,
+    );
+    legacy.close();
+
+    const migrated = new Database(legacyPath);
+    const columns = migrated.raw.prepare("PRAGMA table_info(instructions)").all() as unknown as Array<{
+      name: string;
+    }>;
+    expect(columns.map((column) => column.name)).toContain("session_id");
+    migrated.close();
+  });
+
+  it("stores jobs, finds them by name, and orders them by due time", async () => {
+    const store = new SqliteJobStore(db);
+    const base: Job = {
+      id: randomUUID(),
+      name: "Morning brief",
+      cron: "0 9 * * *",
+      prompt: "Summarize the news.",
+      enabled: true,
+      createdAt: NOW,
+      updatedAt: NOW,
+      nextRunAt: NOW,
+      runCount: 0,
+    };
+    const later: Job = {
+      ...base,
+      id: randomUUID(),
+      name: "Weekly review",
+      nextRunAt: new Date(NOW.getTime() + 7_200_000),
+      runCount: 2,
+      lastStatus: "ok",
+      lastRunAt: NOW,
+    };
+    await store.save(base);
+    await store.save(later);
+
+    expect((await store.byIdOrName("morning BRIEF"))?.id).toBe(base.id);
+    expect((await store.list()).map((job) => job.name)).toEqual(["Morning brief", "Weekly review"]);
+
+    expect((await store.dueAt(NOW)).map((job) => job.name)).toEqual(["Morning brief"]);
+    const dueLater = await store.dueAt(new Date(NOW.getTime() + 7_200_000));
+    expect(dueLater.map((job) => job.name)).toEqual(["Morning brief", "Weekly review"]);
+    expect((await store.byIdOrName("Weekly review"))?.runCount).toBe(2);
+
+    await expect(
+      store.save({ ...base, id: randomUUID(), name: "WEEKLY REVIEW" }),
+    ).rejects.toThrow(/already exists/);
+  });
+
+  it("records job runs, marks results, and recovers interrupted runs", async () => {
+    const store = new SqliteJobStore(db);
+    const job: Job = {
+      id: "job-1",
+      name: "Nightly",
+      cron: "0 2 * * *",
+      prompt: "Check the logs.",
+      enabled: true,
+      createdAt: NOW,
+      updatedAt: NOW,
+      nextRunAt: NOW,
+      runCount: 1,
+    };
+    await store.save(job);
+    await store.recordRun({
+      id: "run-1",
+      jobId: job.id,
+      sessionId: "s1",
+      startedAt: NOW,
+      status: "running",
+    });
+
+    expect(await store.recoverRunning(new Date(NOW.getTime() + 1000))).toBe(1);
+    const [recovered] = await store.runs(job.id, 5);
+    expect(recovered?.status).toBe("error");
+    expect(recovered?.error).toContain("interrupted");
+    expect(recovered?.finishedAt).toBeDefined();
+    expect((await store.byIdOrName(job.id))?.lastStatus).toBe("error");
+
+    await store.recordRun({
+      id: "run-2",
+      jobId: job.id,
+      sessionId: "s2",
+      startedAt: new Date(NOW.getTime() + 2000),
+      status: "running",
+    });
+    await store.finishRun("run-2", "ok", "all good", undefined, new Date(NOW.getTime() + 3000));
+    await store.markResult(job.id, "ok", undefined, new Date(NOW.getTime() + 3000));
+    await store.markRun(job.id, NOW, new Date(NOW.getTime() + 3000));
+
+    const runs = await store.runs(job.id, 5);
+    expect(runs.map((run) => run.id)).toEqual(["run-2", "run-1"]);
+    expect(runs[0]).toMatchObject({ status: "ok", output: "all good", sessionId: "s2" });
+    const updated = await store.byIdOrName("Nightly");
+    expect(updated?.lastStatus).toBe("ok");
+    expect(updated?.lastError).toBeUndefined();
+    expect(updated?.runCount).toBe(2);
+    expect(updated?.lastRunAt?.getTime()).toBe(NOW.getTime());
+
+    await store.delete(job.id);
+    expect(await store.list()).toHaveLength(0);
+    expect(await store.runs(job.id, 5)).toHaveLength(0);
   });
 });
 

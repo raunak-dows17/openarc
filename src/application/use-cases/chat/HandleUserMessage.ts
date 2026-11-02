@@ -365,6 +365,7 @@ export class HandleUserMessage {
         call,
         manifest: tool.manifest,
         reason: verdict.reason,
+        sessionId,
       });
       yield { type: "approval.resolved", call, decision };
       if (decision === "deny") {

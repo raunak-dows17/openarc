@@ -7,6 +7,15 @@ import { parseArgs } from "./interface/cli/args";
 import { runDoctor } from "./interface/cli/doctor";
 import { printError, printHelp } from "./interface/cli/help";
 import { runOneShot } from "./interface/cli/oneShot";
+import { runTelegram } from "./interface/cli/telegram";
+import {
+  listJobs,
+  printDaemonStatus,
+  runDaemon,
+  runJobCommand,
+  stopDaemon,
+} from "./interface/cli/daemon";
+import { ConfigError } from "./domain/errors";
 
 async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
@@ -21,6 +30,76 @@ async function main(): Promise<void> {
   }
   if (args.command === "doctor") {
     process.exitCode = await runDoctor({ ...(args.model ? { model: args.model } : {}) });
+    return;
+  }
+
+  if (args.command === "daemon") {
+    const action = args.daemonAction ?? "start";
+    if (action === "status") {
+      printDaemonStatus();
+      return;
+    }
+    if (action === "stop") {
+      process.exitCode = await stopDaemon();
+      return;
+    }
+
+    const daemonContainer = await createContainer({
+      ...(args.model ? { model: args.model } : {}),
+    });
+    try {
+      process.exitCode = await runDaemon(daemonContainer, {
+        ...(args.pollMs !== undefined ? { pollMs: args.pollMs } : {}),
+        ...(args.detach ? { detach: true } : {}),
+        ...(args.model ? { model: args.model } : {}),
+      });
+    } finally {
+      daemonContainer.close();
+    }
+    return;
+  }
+
+  if (args.command === "jobs") {
+    const jobsContainer = await createContainer({
+      ...(args.model ? { model: args.model } : {}),
+    });
+    try {
+      await listJobs(jobsContainer);
+    } finally {
+      jobsContainer.close();
+    }
+    return;
+  }
+
+  if (args.command === "telegram") {
+    const telegramContainer = await createContainer({
+      ...(args.model ? { model: args.model } : {}),
+    });
+    try {
+      process.exitCode = await runTelegram(telegramContainer);
+    } finally {
+      telegramContainer.close();
+    }
+    return;
+  }
+
+  if (args.command === "job") {
+    if (!args.jobAction || !args.name) {
+      throw new ConfigError("`job` needs an action and a name.");
+    }
+    const jobContainer = await createContainer({
+      ...(args.model ? { model: args.model } : {}),
+    });
+    try {
+      process.exitCode = await runJobCommand(jobContainer, {
+        action: args.jobAction,
+        name: args.name,
+        ...(args.cron ? { cron: args.cron } : {}),
+        ...(args.prompt ? { prompt: args.prompt } : {}),
+      });
+    } finally {
+      jobContainer.close();
+    }
     return;
   }
 

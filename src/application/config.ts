@@ -46,6 +46,12 @@ export interface OpenArcConfig {
     network: boolean;
     shellTimeoutMs: number;
   };
+  telegram: {
+    token: string;
+    /** Numeric user IDs or @usernames. Empty means pairing mode. */
+    allowedUsers: string[];
+    approvalTimeoutMs: number;
+  };
   ui: {
     compact: boolean;
   };
@@ -91,6 +97,11 @@ export function defaultConfig(home = join(homedir(), ".openarc")): OpenArcConfig
       approval: "dangerous",
       network: true,
       shellTimeoutMs: 30_000,
+    },
+    telegram: {
+      token: "",
+      allowedUsers: [],
+      approvalTimeoutMs: 120_000,
     },
     ui: {
       compact: false,

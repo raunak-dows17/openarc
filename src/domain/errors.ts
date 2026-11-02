@@ -40,6 +40,12 @@ export class StorageError extends OpenArcError {
   }
 }
 
+export class TelegramError extends OpenArcError {
+  constructor(message: string, hint?: string, options?: ErrorOptions) {
+    super(message, "TELEGRAM", hint, options);
+  }
+}
+
 export function toMessage(error: unknown): string {
   if (error instanceof Error) return error.message;
   return String(error);

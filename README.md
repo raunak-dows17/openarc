@@ -61,11 +61,50 @@ openarc --rate good -s <id>    rate the last turn in a session
 openarc doctor                 diagnose Ollama, RAM, search, memory
 openarc -m qwen3:0.6b          use a specific installed model
 openarc -s <session-id>        continue a session
+openarc jobs                   list scheduled jobs
+openarc job add <name> --cron "0 9 * * 1-5" --prompt "..."
+openarc job on|off|rm|run|runs <name>
+openarc daemon [--detach] [--poll <seconds>]
+openarc daemon status|stop
 ```
 
-Inside the TUI: `/help`, `/model <name>`, `/models`, `/memory`, `/sources`, `/context`, `/good [note]`, `/bad [note]`, `/stats`, `/new`, `/exit`.
+Inside the TUI: `/help`, `/model <name>`, `/models`, `/memory`, `/sources`, `/context`, `/good [note]`, `/bad [note]`, `/stats`, `/profile`, `/name <text>`, `/callme <text>`, `/personas`, `/persona`, `/instructions`, `/instruction`, `/jobs`, `/job`, `/new`, `/exit`.
 
 Rate a turn as soon as it finishes to teach openarc. Feedback is applied once per turn, adjusts how strongly the memories and sources behind that answer are recalled, and records which model produced a good answer. A `bad` rating drops the cited sources below the trust line, so the next relevant question re-verifies them on the web instead of repeating the same claim.
+
+## Scheduled jobs and the daemon
+
+Jobs are prompts on a standard five-field cron schedule — `minute hour day-of-month month day-of-week`, in local time. Lists, ranges, and steps work; Sunday is `0` or `7`; when both day fields are restricted they follow the usual cron OR rule. Each run gets a fresh session and shares global memory, so a morning brief can use what the agent learned yesterday.
+
+```bash
+openarc job add "Morning brief" --cron "0 9 * * 1-5" --prompt "Summarize the last 24 hours of AI news."
+openarc jobs
+openarc job run "Morning brief"     # run once, now
+openarc job runs "Morning brief"    # recent output and sessions
+openarc job off "Morning brief"
+openarc job rm "Morning brief"
+```
+
+In the TUI:
+
+```
+/jobs
+/job add Morning brief :: 0 9 * * 1-5 :: Summarize the last 24 hours of AI news.
+/job on|off|rm|run|runs Morning brief
+```
+
+Start the scheduler:
+
+```bash
+openarc daemon                 # foreground; Ctrl+C stops it
+openarc daemon --detach        # background
+openarc daemon status
+openarc daemon stop
+```
+
+The daemon claims a job by advancing `next_run_at` **before** execution, so a crash cannot hot-loop it. On restart a missed interval runs once, not once per missed minute, and runs left `running` by a killed daemon are marked failed. It writes a PID lock to `~/.openarc/openarc.pid` and logs to `~/.openarc/openarc.log`.
+
+Unattended runs never approve dangerous tools: the daemon and `openarc job run` force deny-all, so shell and write calls are refused rather than waiting for an answer that will never come. Manual TUI runs follow the same rule and restore the interactive approval prompt afterward.
 
 ## Configuration
 
@@ -73,6 +112,7 @@ Created on first run at `~/.openarc/config.toml`:
 
 ```toml
 [agent]
+# First-run seed. After that, edit live with /name, /callme, and /persona.
 name = "Arc"
 user_name = ""
 persona = "a calm, precise local agent who prefers evidence over vibes."
@@ -116,7 +156,9 @@ Environment overrides:
 Data lives in `~/.openarc/`:
 
 ```
-openarc.db      sessions, memories, knowledge, turns, events
+openarc.db      sessions, memories, knowledge, turns, profile, personas, instructions, jobs, events
+openarc.log     daemon and scheduler log
+openarc.pid     daemon lock, present only while the daemon runs
 workspace/      the only directory file tools can touch
 traces/         JSONL event logs per session
 skills/         reserved for self-authored skills
@@ -201,6 +243,34 @@ Every completed turn is persisted with the memories and sources it leaned on. `/
 
 Source confidence starts at 0.75 and trust is 0.35, so one `bad` rating is enough to dispute a source. The next relevant question sees `low-confidence` from the grounding gate and re-fetches the web rather than reusing the claim. Scores are clamped to `[0.02, 1]`, and `/stats` shows feedback totals, memory/knowledge counts, and each model's good-answer rate.
 
+## Identity, personas, and instructions
+
+The agent's identity lives in SQLite and can be changed without editing files:
+
+```
+/name Nova                                  # what the agent calls itself
+/callme Raunak                              # what it calls you
+/persona add Brief :: answer in one sentence
+/persona use Brief                          # switch personas
+/persona edit Brief :: answer in at most two sentences
+/persona rm Default
+/profile                                    # current identity and persona
+```
+
+Personas are named prompts. Exactly one is active; it shapes the system prompt while `agent_name` and `user_name` stay independent.
+
+Instruction sets are scoped and composable:
+
+| Scope | Applies to | Add with |
+| --- | --- | --- |
+| `global` | every session | `/instruction add global Units :: Always use metric units.` |
+| `agent` | this agent, every session | `/instruction add agent Style :: Prefer tables for comparisons.` |
+| `session` | the current session only | `/instruction add session Task :: We are debugging SQLite.` |
+
+`/instructions` lists them (`/instruction off <name>` pauses one, `/instruction rm <name>` deletes it). Enabled instructions from all three scopes are combined in priority order and trimmed to the system-prompt budget.
+
+The `[agent]` block in `config.toml` is the **first-run seed**. After the database exists, use the commands above; changing the TOML later does not overwrite your live identity.
+
 ## Architecture
 
 Strict dependency direction: `domain ← application ← adapters ← composition`. The domain has no imports from Node, React, or SQLite.
@@ -220,12 +290,12 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the turn sequence, port con
 
 ```bash
 pnpm typecheck     # tsc --noEmit
-pnpm test          # vitest, 63 tests
+pnpm test          # vitest, 129 tests
 pnpm test:watch
 pnpm doctor
 ```
 
-The test suite covers freshness/TTL logic, the grounding gate, feedback policy, context budgeting, the full agent loop (with fake models and tools), tool policy, and the SQLite repositories.
+The test suite covers freshness/TTL logic, the grounding gate, feedback policy, profile/persona and instruction management, cron parsing and scheduling, job execution and daemon recovery, CLI parsing, context budgeting, the full agent loop (with fake models and tools), tool policy, and the SQLite repositories.
 
 ## Status and roadmap
 
@@ -234,15 +304,15 @@ Working today:
 - Local chat with streaming, tool calls, and step limits
 - 24-hour grounding policy with citations and staleness labels
 - Feedback-driven learning: good/bad ratings adjust recall, dispute sources, and rank models
+- Editable identity, named personas, and scoped instruction sets
 - SQLite memory + knowledge ledger + traces
 - Web search and page reading with fallbacks
 - File, shell, memory, and time tools with an approval policy
 - Ink TUI and one-shot CLI
+- Always-on daemon with cron jobs, safe unattended approvals, and run history
 
 Not built yet:
 
-- Editable personas and multiple instruction sets
-- Always-on daemon with cron jobs
 - Telegram interface
 - Optional cloud models (OpenAI-compatible + native Anthropic)
 - Agent-authored skills and tools during idle time (with approval)

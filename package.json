@@ -16,8 +16,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
-    "doctor": "tsx src/index.tsx doctor",
-    "build": "tsc -p tsconfig.build.json"
+    "doctor": "tsx src/index.tsx doctor"
   },
   "dependencies": {
     "@mozilla/readability": "^0.6.0",

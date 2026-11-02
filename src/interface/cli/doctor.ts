@@ -1,11 +1,15 @@
 import { statSync } from "node:fs";
 import { loadConfig } from "../../adapters/config/TomlConfig";
+import { profileFrom } from "../../application/config";
 import { SystemProfiler } from "../../adapters/config/SystemProfiler";
 import { OllamaChatModel } from "../../adapters/llm/ollama/OllamaChatModel";
 import { OllamaEmbedder } from "../../adapters/llm/ollama/OllamaEmbedder";
 import { Database } from "../../adapters/persistence/sqlite/Database";
 import { SqliteKnowledgeLedger } from "../../adapters/persistence/sqlite/SqliteKnowledgeLedger";
 import { SqliteLearningStore } from "../../adapters/persistence/sqlite/SqliteLearningStore";
+import { SqliteInstructionStore } from "../../adapters/persistence/sqlite/SqliteInstructionStore";
+import { SqliteJobStore } from "../../adapters/persistence/sqlite/SqliteJobStore";
+import { SqliteProfileStore } from "../../adapters/persistence/sqlite/SqliteProfileStore";
 import { SqliteMemoryStore } from "../../adapters/persistence/sqlite/SqliteMemoryStore";
 import { DuckDuckGoSearch } from "../../adapters/search/DuckDuckGoSearch";
 import { toMessage } from "../../domain/errors";
@@ -94,14 +98,26 @@ export async function runDoctor(options: { model?: string } = {}): Promise<numbe
     const memory = new SqliteMemoryStore(db);
     const knowledge = new SqliteKnowledgeLedger(db);
     const learning = new SqliteLearningStore(db);
+    const profileStore = new SqliteProfileStore(db);
+    const instructionStore = new SqliteInstructionStore(db);
+    const jobStore = new SqliteJobStore(db);
     const memoryStats = await memory.stats();
     const knowledgeStats = await knowledge.stats();
     const feedback = await learning.feedbackStats();
     const models = await learning.modelStats();
+    const state = await profileStore.ensure(profileFrom(config), new Date());
+    const personas = await profileStore.listPersonas();
+    const rules = await instructionStore.list();
+    const jobs = await jobStore.list();
     db.close();
     const size = statSync(config.paths.db).size;
+    const activePersona = personas.find((persona) => persona.id === state.activePersonaId);
     lines.push(row("memories", `${memoryStats.count} · ${Object.entries(memoryStats.byKind).filter(([, count]) => count > 0).map(([kind, count]) => `${kind} ${count}`).join(", ") || "empty"}`));
     lines.push(row("knowledge", `${knowledgeStats.count} · ${knowledgeStats.fresh} fresh · ${knowledgeStats.stale} stale`));
+    lines.push(row("agent", `${state.profile.agentName}${state.profile.userName ? ` · for ${state.profile.userName}` : ""} · persona ${activePersona?.name ?? "missing"}`));
+    lines.push(row("personas", `${personas.length} · ${personas.map((persona) => persona.name).join(", ")}`));
+    lines.push(row("instructions", `${rules.length} · ${rules.filter((rule) => rule.enabled).length} on`));
+    lines.push(row("jobs", `${jobs.length} · ${jobs.filter((job) => job.enabled).length} active`));
     lines.push(row("feedback", `${feedback.good} good · ${feedback.bad} bad · ${feedback.unrated} unrated`));
     if (models[0]) {
       lines.push(
@@ -127,6 +143,20 @@ export async function runDoctor(options: { model?: string } = {}): Promise<numbe
   }
   lines.push(row("workspace", config.paths.workspace));
   lines.push(row("approvals", config.tools.approval));
+
+  lines.push(heading("interfaces"));
+  const telegram = config.telegram;
+  lines.push(
+    row(
+      "telegram",
+      telegram.token
+        ? style.green("configured") +
+            (telegram.allowedUsers.length === 0
+              ? style.yellow(" · pairing mode (no allowed users)")
+              : ` · ${telegram.allowedUsers.length} allowed`)
+        : style.dim("off — set [telegram].token or OPENARC_TELEGRAM_TOKEN"),
+    ),
+  );
 
   lines.push("");
   lines.push(`${style.green("ready")} ${style.dim("· run `openarc` to start chatting")}`);

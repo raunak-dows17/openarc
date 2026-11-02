@@ -27,6 +27,14 @@ interface Props {
   sessionId: string;
 }
 
+function formatWhen(date: Date | undefined): string {
+  if (!date) return "—";
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(
+    date.getHours(),
+  )}:${pad(date.getMinutes())}`;
+}
+
 function ItemRow({ item }: { item: Item }) {
   if (item.role === "user") {
     return (
@@ -80,6 +88,7 @@ export function App({ container, sessionId: initialSession }: Props) {
   const [sources, setSources] = useState<Citation[]>([]);
   const [model, setModel] = useState({ name: container.modelName, ctx: container.plan.numCtx });
   const [report, setReport] = useState<ContextReport | null>(null);
+  const [identity, setIdentity] = useState(container.profile);
 
   const bufferRef = useRef("");
   const resolverRef = useRef<((decision: ApprovalDecision) => void) | null>(null);
@@ -217,6 +226,12 @@ export function App({ container, sessionId: initialSession }: Props) {
             "/context       context budget      /new      start a new session",
             "/good [note]   rate the last turn  /bad [note]  rate it as wrong",
             "/stats         feedback + models   /exit       quit",
+            "/profile       who I am            /name <text>     rename the agent",
+            "/callme <text> set your name       /personas        list personas",
+            "/persona ...   add|use|edit|rm     /instructions    list instructions",
+            "/instruction   add|on|off|rm <ref>",
+            "/jobs          list scheduled jobs  /job add <name> :: <cron> :: <prompt>",
+            "/job on|off|rm|run|runs <name>",
           ].join("\n"),
         );
         return;
@@ -300,6 +315,285 @@ export function App({ container, sessionId: initialSession }: Props) {
         );
         return;
       }
+      case "/profile": {
+        try {
+          const overview = await container.profiles.overview();
+          setIdentity(overview.profile);
+          push(
+            "meta",
+            [
+              `agent: ${overview.profile.agentName}`,
+              `user: ${overview.profile.userName || "(not set)"}`,
+              `persona: ${overview.activePersona.name}`,
+              `personas: ${overview.personas.length}`,
+            ].join("\n"),
+          );
+        } catch (error) {
+          push("error", error instanceof Error ? error.message : String(error));
+        }
+        return;
+      }
+      case "/name": {
+        if (!argument) {
+          push("meta", `current: ${identity.agentName}`);
+          return;
+        }
+        try {
+          const profile = await container.profiles.setAgentName(argument);
+          setIdentity(profile);
+          push("meta", `I'll go by ${profile.agentName}.`);
+        } catch (error) {
+          push("error", error instanceof Error ? error.message : String(error));
+        }
+        return;
+      }
+      case "/callme": {
+        if (!argument) {
+          push("meta", `current: ${identity.userName || "(not set)"}`);
+          return;
+        }
+        try {
+          const profile = await container.profiles.setUserName(
+            argument.toLowerCase() === "clear" ? "" : argument,
+          );
+          setIdentity(profile);
+          push("meta", profile.userName ? `I'll call you ${profile.userName}.` : "I won't use a name.");
+        } catch (error) {
+          push("error", error instanceof Error ? error.message : String(error));
+        }
+        return;
+      }
+      case "/personas": {
+        try {
+          const overview = await container.profiles.overview();
+          push(
+            "meta",
+            overview.personas
+              .map(
+                (persona) =>
+                  `${persona.id === overview.activePersona.id ? "●" : "○"} ${persona.name} — ${persona.prompt.slice(0, 90)}`,
+              )
+              .join("\n"),
+          );
+        } catch (error) {
+          push("error", error instanceof Error ? error.message : String(error));
+        }
+        return;
+      }
+      case "/persona": {
+        try {
+          if (!argument) {
+            const overview = await container.profiles.overview();
+            push("meta", `${overview.activePersona.name}: ${overview.activePersona.prompt}`);
+            return;
+          }
+
+          const [verb, ...rest] = argument.split(/\s+/);
+          if (verb === "add" || verb === "edit") {
+            const body = rest.join(" ");
+            const splitAt = body.indexOf("::");
+            if (splitAt < 0) {
+              push("error", `Use /persona ${verb} <name> :: <prompt>`);
+              return;
+            }
+            const name = body.slice(0, splitAt).trim();
+            const prompt = body.slice(splitAt + 2).trim();
+            if (verb === "add") {
+              const persona = await container.profiles.addPersona({ name, prompt, use: true });
+              setIdentity({ ...container.profile });
+              push("meta", `added and switched to ${persona.name}`);
+            } else {
+              const persona = await container.profiles.editPersona(name, { prompt });
+              setIdentity({ ...container.profile });
+              push("meta", `updated ${persona.name}`);
+            }
+            return;
+          }
+
+          if (verb === "rm" || verb === "remove") {
+            const persona = await container.profiles.removePersona(rest.join(" "));
+            push("meta", `removed ${persona.name}`);
+            return;
+          }
+
+          const reference = verb === "use" ? rest.join(" ") : argument;
+          const persona = await container.profiles.usePersona(reference);
+          setIdentity({ ...container.profile });
+          push("meta", `now speaking as ${persona.name}`);
+        } catch (error) {
+          push("error", error instanceof Error ? error.message : String(error));
+        }
+        return;
+      }
+      case "/instructions": {
+        try {
+          const all = await container.instructions.list();
+          push(
+            "meta",
+            all.length === 0
+              ? "no instructions yet — /instruction add global <name> :: <content>"
+              : all
+                  .map(
+                    (instruction) =>
+                      `${instruction.enabled ? "on " : "off"} ${instruction.scope.padEnd(7)} ${instruction.id.slice(0, 8)} ${instruction.name}${instruction.scope === "session" && instruction.sessionId ? ` (${instruction.sessionId.slice(0, 8)})` : ""}`,
+                  )
+                  .join("\n"),
+          );
+        } catch (error) {
+          push("error", error instanceof Error ? error.message : String(error));
+        }
+        return;
+      }
+      case "/instruction": {
+        try {
+          const [verb, ...rest] = argument.split(/\s+/);
+          if (!verb) {
+            push("meta", "usage: /instruction add <scope> <name> :: <content> · on|off|rm <ref>");
+            return;
+          }
+          if (verb === "add") {
+            const [scope, ...tail] = rest;
+            const body = tail.join(" ");
+            const splitAt = body.indexOf("::");
+            if (!scope || splitAt < 0 || !["global", "agent", "session"].includes(scope)) {
+              push("error", "Use /instruction add <global|agent|session> <name> :: <content>");
+              return;
+            }
+            const instruction = await container.instructions.add({
+              scope: scope as "global" | "agent" | "session",
+              name: body.slice(0, splitAt).trim(),
+              content: body.slice(splitAt + 2).trim(),
+              ...(scope === "session" ? { sessionId } : {}),
+            });
+            push("meta", `added ${instruction.scope} instruction “${instruction.name}”`);
+            return;
+          }
+          if (verb === "on" || verb === "off") {
+            const instruction = await container.instructions.setEnabled(rest.join(" "), verb === "on");
+            push("meta", `${verb === "on" ? "enabled" : "disabled"} ${instruction.name}`);
+            return;
+          }
+          if (verb === "rm" || verb === "remove") {
+            const instruction = await container.instructions.remove(rest.join(" "));
+            push("meta", `removed ${instruction.name}`);
+            return;
+          }
+          push("meta", "usage: /instruction add <scope> <name> :: <content> · on|off|rm <ref>");
+        } catch (error) {
+          push("error", error instanceof Error ? error.message : String(error));
+        }
+        return;
+      }
+      case "/jobs": {
+        try {
+          const jobs = await container.jobs.list();
+          push(
+            "meta",
+            jobs.length === 0
+              ? "no jobs yet — /job add <name> :: <cron> :: <prompt>"
+              : jobs
+                  .map(
+                    (job) =>
+                      `${job.enabled ? "on " : "off"} ${job.name} · ${job.cron} · next ${formatWhen(
+                        job.nextRunAt,
+                      )} · ${job.lastStatus ?? "waiting"} · ${job.runCount} run(s)`,
+                  )
+                  .join("\n"),
+          );
+        } catch (error) {
+          push("error", error instanceof Error ? error.message : String(error));
+        }
+        return;
+      }
+      case "/job": {
+        try {
+          const [verb, ...tail] = argument.split(/\s+/);
+          const body = tail.join(" ").trim();
+
+          if (verb === "add") {
+            const first = body.indexOf("::");
+            const second = first >= 0 ? body.indexOf("::", first + 2) : -1;
+            if (first < 0 || second < 0) {
+              push("error", "Use /job add <name> :: <cron> :: <prompt>");
+              return;
+            }
+            const job = await container.jobs.add({
+              name: body.slice(0, first).trim(),
+              cron: body.slice(first + 2, second).trim(),
+              prompt: body.slice(second + 2).trim(),
+            });
+            push("meta", `added "${job.name}" · next run ${formatWhen(job.nextRunAt)}`);
+            return;
+          }
+
+          if (!body) {
+            push("meta", "usage: /job add <name> :: <cron> :: <prompt> · on|off|rm|run|runs <name>");
+            return;
+          }
+
+          if (verb === "on" || verb === "off") {
+            const job = await container.jobs.setEnabled(body, verb === "on");
+            push(
+              "meta",
+              `${verb === "on" ? "enabled" : "disabled"} "${job.name}"${
+                job.nextRunAt ? ` · next run ${formatWhen(job.nextRunAt)}` : ""
+              }`,
+            );
+            return;
+          }
+
+          if (verb === "rm" || verb === "remove") {
+            const job = await container.jobs.remove(body);
+            push("meta", `removed "${job.name}"`);
+            return;
+          }
+
+          if (verb === "runs") {
+            const job = await container.jobs.require(body);
+            const runs = await container.jobs.runs(body, 5);
+            push(
+              "meta",
+              runs.length === 0
+                ? `"${job.name}" has not run yet`
+                : runs
+                    .map(
+                      (run) =>
+                        `${formatWhen(run.startedAt)} ${run.status}${
+                          run.error ? ` · ${run.error}` : ""
+                        }`,
+                    )
+                    .join("\n"),
+            );
+            return;
+          }
+
+          if (verb === "run") {
+            const job = await container.jobs.require(body);
+            setBusy(true);
+            setStatus(`running job "${job.name}"…`);
+            // A job run is unattended even when started from the TUI.
+            container.setApprovals({ request: async () => "deny" });
+            try {
+              const run = await container.runJob.execute(job);
+              push(
+                run.status === "ok" ? "assistant" : "error",
+                run.output ?? run.error ?? "(no output)",
+                `${job.name} · ${run.status} · session ${run.sessionId.slice(0, 8)}`,
+              );
+            } finally {
+              container.setApprovals(gateway);
+              setBusy(false);
+              setStatus("");
+            }
+            return;
+          }
+
+          push("meta", "usage: /job add <name> :: <cron> :: <prompt> · on|off|rm|run|runs <name>");
+        } catch (error) {
+          push("error", error instanceof Error ? error.message : String(error));
+        }
+        return;
+      }
       case "/memory": {
         const memory = await container.memory.stats();
         const knowledge = await container.knowledge.stats();
@@ -374,7 +668,7 @@ export function App({ container, sessionId: initialSession }: Props) {
         <Text bold color="magenta">
           openarc
         </Text>
-        <Text dimColor>{`  ${container.config.agent.name} · ${model.name} · ${model.ctx} ctx · grounding ${container.config.grounding.enabled ? "on" : "off"}`}</Text>
+        <Text dimColor>{`  ${identity.agentName} · ${model.name} · ${model.ctx} ctx · grounding ${container.config.grounding.enabled ? "on" : "off"}`}</Text>
       </Box>
 
       <Static items={items}>{(item) => <ItemRow key={item.id} item={item} />}</Static>

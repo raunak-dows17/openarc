@@ -166,11 +166,14 @@ export class SqliteProfileStore implements ProfileStore {
           persona.updatedAt.toISOString(),
         );
     } catch (error) {
-      throw new StorageError(
-        `A persona named "${persona.name}" already exists.`,
-        "Pick a different name or edit the existing persona.",
-        { cause: error },
-      );
+      if (error instanceof Error && error.message.includes("UNIQUE constraint failed: personas.name")) {
+        throw new StorageError(
+          `A persona named "${persona.name}" already exists.`,
+          "Pick a different name or edit the existing persona.",
+          { cause: error },
+        );
+      }
+      throw error;
     }
   }
 

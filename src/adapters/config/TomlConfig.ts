@@ -41,6 +41,16 @@ approval = "dangerous"
 network = true
 shell_timeout_ms = 30000
 
+[telegram]
+# Create a bot with @BotFather and paste the token here, or set
+# OPENARC_TELEGRAM_TOKEN. Leave empty to disable `openarc telegram`.
+token = ""
+# Numeric user IDs or @usernames. Everyone else is ignored.
+# Empty starts pairing mode: message the bot to learn your user ID.
+allowed_users = []
+# How long an inline approval waits before it is denied.
+approval_timeout_seconds = 120
+
 [ui]
 compact = false
 `;
@@ -82,6 +92,13 @@ const RawSchema = z.object({
       approval: z.enum(["dangerous", "all", "none"]).optional(),
       network: z.boolean().optional(),
       shell_timeout_ms: z.number().int().min(1000).max(300_000).optional(),
+    })
+    .optional(),
+  telegram: z
+    .object({
+      token: z.string().optional(),
+      allowed_users: z.array(z.union([z.string(), z.number()])).optional(),
+      approval_timeout_seconds: z.number().int().min(10).max(3600).optional(),
     })
     .optional(),
   ui: z.object({ compact: z.boolean().optional() }).optional(),
@@ -149,10 +166,30 @@ export function loadConfig(home = openArcHome()): OpenArcConfig {
       config.tools.shellTimeoutMs = raw.tools.shell_timeout_ms;
     }
   }
+  if (raw.telegram) {
+    if (raw.telegram.token !== undefined) config.telegram.token = raw.telegram.token.trim();
+    if (raw.telegram.allowed_users) {
+      config.telegram.allowedUsers = raw.telegram.allowed_users
+        .map((entry) => String(entry).trim())
+        .filter(Boolean);
+    }
+    if (raw.telegram.approval_timeout_seconds !== undefined) {
+      config.telegram.approvalTimeoutMs = raw.telegram.approval_timeout_seconds * 1000;
+    }
+  }
   if (raw.ui?.compact !== undefined) config.ui.compact = raw.ui.compact;
 
   if (process.env["OPENARC_MODEL"]) config.model.name = process.env["OPENARC_MODEL"];
   if (process.env["OPENARC_BASE_URL"]) config.model.baseUrl = process.env["OPENARC_BASE_URL"];
+  if (process.env["OPENARC_TELEGRAM_TOKEN"]) {
+    config.telegram.token = process.env["OPENARC_TELEGRAM_TOKEN"].trim();
+  }
+  if (process.env["OPENARC_TELEGRAM_ALLOW"]) {
+    config.telegram.allowedUsers = process.env["OPENARC_TELEGRAM_ALLOW"]
+      .split(",")
+      .map((entry) => entry.trim())
+      .filter(Boolean);
+  }
 
   return config;
 }

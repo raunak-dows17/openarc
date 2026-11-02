@@ -13,6 +13,7 @@ import { SqliteKnowledgeLedger } from "../adapters/persistence/sqlite/SqliteKnow
 import { SqliteLearningStore } from "../adapters/persistence/sqlite/SqliteLearningStore";
 import { SqliteMemoryStore } from "../adapters/persistence/sqlite/SqliteMemoryStore";
 import { SqliteInstructionStore } from "../adapters/persistence/sqlite/SqliteInstructionStore";
+import { SqliteJobStore } from "../adapters/persistence/sqlite/SqliteJobStore";
 import { SqliteProfileStore } from "../adapters/persistence/sqlite/SqliteProfileStore";
 import { SqliteSessionStore, SqliteTraceStore } from "../adapters/persistence/sqlite/SqliteSessionStore";
 import { OllamaChatModel } from "../adapters/llm/ollama/OllamaChatModel";
@@ -28,6 +29,9 @@ import { HandleUserMessage, type AgentDeps } from "../application/use-cases/chat
 import { RecordFeedback } from "../application/use-cases/learning/RecordFeedback";
 import { ManageProfile } from "../application/use-cases/profile/ManageProfile";
 import { ManageInstructions } from "../application/use-cases/instructions/ManageInstructions";
+import { ManageJobs } from "../application/use-cases/jobs/ManageJobs";
+import { RunJob } from "../application/use-cases/jobs/RunJob";
+import { Daemon, type DaemonOptions } from "../application/use-cases/jobs/Daemon";
 import { profileFrom, type OpenArcConfig } from "../application/config";
 import { webTools } from "../adapters/tools/WebTools";
 import { fsTools } from "../adapters/tools/FsTools";
@@ -51,6 +55,25 @@ const denyAll: ApprovalGateway = {
   request: async () => "deny",
 };
 
+const DEFAULT_POLL_MS = 30_000;
+
+/** Sleeps for `ms`, but wakes immediately when the daemon is aborted. */
+function abortableSleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal?.aborted) {
+      resolve();
+      return;
+    }
+    const done = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal?.addEventListener("abort", done, { once: true });
+  });
+}
+
 export interface ContainerOptions {
   model?: string;
   home?: string;
@@ -73,6 +96,10 @@ export interface OpenArc {
   feedback: RecordFeedback;
   profiles: ManageProfile;
   instructions: ManageInstructions;
+  jobs: ManageJobs;
+  jobStore: SqliteJobStore;
+  runJob: RunJob;
+  createDaemon(options?: DaemonOptions): Daemon;
   ollama: OllamaChatModel;
   toolbox: InMemoryToolbox;
   agent: HandleUserMessage;
@@ -134,6 +161,7 @@ export async function createContainer(options: ContainerOptions = {}): Promise<O
   const learning = new SqliteLearningStore(db);
   const profileStore = new SqliteProfileStore(db);
   const instructionStore = new SqliteInstructionStore(db);
+  const jobStore = new SqliteJobStore(db);
   const seededProfile = await profileStore.ensure(profileFrom(config), clock.now());
 
   const ollama = new OllamaChatModel(config.model.baseUrl);
@@ -209,6 +237,16 @@ export async function createContainer(options: ContainerOptions = {}): Promise<O
     trace: storage,
     clock,
   });
+  const profiles = new ManageProfile({
+    profiles: profileStore,
+    clock,
+    apply: (profile) => {
+      deps.profile = profile;
+    },
+  });
+  const instructions = new ManageInstructions({ instructions: instructionStore, clock });
+  const jobs = new ManageJobs({ jobs: jobStore, clock });
+  const runJob = new RunJob({ jobs: jobStore, agent, sessions, clock });
 
   const container: OpenArc = {
     config,
@@ -225,6 +263,9 @@ export async function createContainer(options: ContainerOptions = {}): Promise<O
     get embedderReady() {
       return embedder !== null;
     },
+    get profile() {
+      return deps.profile;
+    },
     db,
     memory,
     knowledge,
@@ -232,6 +273,20 @@ export async function createContainer(options: ContainerOptions = {}): Promise<O
     storage,
     learning,
     feedback,
+    profiles,
+    instructions,
+    jobs,
+    jobStore,
+    runJob,
+    createDaemon: (options: DaemonOptions = {}) =>
+      new Daemon({
+        jobs: jobStore,
+        runner: runJob,
+        clock,
+        pollMs: options.pollMs ?? DEFAULT_POLL_MS,
+        log: options.log ?? ((line: string) => console.log(line)),
+        sleep: options.sleep ?? abortableSleep,
+      }),
     ollama,
     toolbox,
     agent,
@@ -249,9 +304,6 @@ export async function createContainer(options: ContainerOptions = {}): Promise<O
     },
     setApprovals: (gateway: ApprovalGateway) => {
       deps.approvals = gateway;
-    },
-    setProfile: (profile) => {
-      deps.profile = profile;
     },
     close: () => {
       db.close();

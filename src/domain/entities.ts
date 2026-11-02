@@ -134,6 +134,35 @@ export interface ModelStat {
   updatedAt: Date;
 }
 
+export type JobStatus = "running" | "ok" | "error";
+
+/** A scheduled prompt. Each run gets its own session but shares global memory. */
+export interface Job {
+  id: string;
+  name: string;
+  cron: string;
+  prompt: string;
+  enabled: boolean;
+  createdAt: Date;
+  updatedAt: Date;
+  lastRunAt?: Date;
+  nextRunAt?: Date;
+  lastStatus?: JobStatus;
+  lastError?: string;
+  runCount: number;
+}
+
+export interface JobRun {
+  id: string;
+  jobId: string;
+  sessionId: string;
+  startedAt: Date;
+  finishedAt?: Date;
+  status: JobStatus;
+  output?: string;
+  error?: string;
+}
+
 export type InstructionScope = "global" | "agent" | "session";
 
 export interface InstructionSet {

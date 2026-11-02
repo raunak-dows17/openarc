@@ -8,6 +8,7 @@ import { ToolPolicy, type PolicyMode } from "../src/domain/services/ToolPolicy";
 import { TTL_SECONDS } from "../src/domain/value-objects/Freshness";
 import {
   FakeApprovalGateway,
+  FakeInstructionStore,
   FakeKnowledgeLedger,
   FakeLearningStore,
   FakeMemoryStore,
@@ -46,6 +47,7 @@ function buildDeps(options: {
   const sessions = options.session ?? new FakeSessionStore();
   const trace = new FakeTraceStore();
   const learning = new FakeLearningStore();
+  const instructions = new FakeInstructionStore();
   const approvals = new FakeApprovalGateway();
 
   const toolbox = new FakeToolbox();
@@ -68,6 +70,7 @@ function buildDeps(options: {
     sessions,
     trace,
     learning,
+    instructions,
     approvals,
     clock,
     config,
@@ -76,7 +79,7 @@ function buildDeps(options: {
     numCtx: 8192,
   };
 
-  return { deps, chatModel, memory, knowledge, search, sessions, trace, learning, approvals };
+  return { deps, chatModel, memory, knowledge, search, sessions, trace, learning, instructions, approvals };
 }
 
 async function collect(agent: HandleUserMessage, text: string, sessionId = "s1"): Promise<AgentEvent[]> {
@@ -107,6 +110,43 @@ describe("agent loop", () => {
     expect(learning.turns).toHaveLength(1);
     expect(learning.turns[0]?.memoryIds.length).toBeGreaterThan(0);
     expect(learning.turns[0]?.knowledgeIds).toHaveLength(0);
+  });
+
+  it("injects enabled instructions for this session only", async () => {
+    const { deps, chatModel, instructions, search } = buildDeps({
+      script: [{ text: "Understood." }],
+    });
+    const base = { priority: 0, enabled: true, createdAt: NOW, updatedAt: NOW };
+    instructions.items.push(
+      { ...base, id: "g1", scope: "global", name: "Units", content: "Always use metric units." },
+      {
+        ...base,
+        id: "s1rule",
+        scope: "session",
+        name: "Task",
+        content: "This session is about SQLite debugging.",
+        sessionId: "s1",
+      },
+      {
+        ...base,
+        id: "s2rule",
+        scope: "session",
+        name: "Other",
+        content: "A rule from a different session.",
+        sessionId: "s2",
+      },
+      { ...base, id: "off", scope: "global", name: "Off", content: "Disabled rule text.", enabled: false },
+    );
+
+    const agent = new HandleUserMessage(deps);
+    await collect(agent, "hello");
+
+    const system = chatModel.requests[0]?.messages[0]?.content ?? "";
+    expect(system).toContain("Always use metric units.");
+    expect(system).toContain("This session is about SQLite debugging.");
+    expect(system).not.toContain("A rule from a different session.");
+    expect(system).not.toContain("Disabled rule text.");
+    expect(search.queries).toHaveLength(0);
   });
 
   it("grounds a factual question in a fetched source", async () => {

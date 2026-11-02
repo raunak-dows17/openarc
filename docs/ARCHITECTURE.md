@@ -31,14 +31,15 @@ Pure logic and contracts.
 
 | Path | Responsibility |
 | --- | --- |
-| `entities.ts` | `Message`, `Memory`, `KnowledgeEntry`, `TurnRecord`, `ModelStat`, `ToolCall`, `ModelSpec`, `ContextReport`, … |
+| `entities.ts` | `Message`, `Memory`, `KnowledgeEntry`, `TurnRecord`, `ModelStat`, `AgentProfile`, `Persona`, `InstructionSet`, `Job`, `JobRun`, `ToolCall`, `ModelSpec`, `ContextReport`, … |
 | `events.ts` | The `AgentEvent` union the interface renders |
 | `errors.ts` | Typed errors (`ConfigError`, `ProviderError`, `ToolError`, `PolicyError`, `StorageError`) |
 | `ports/chat.ts` | `ChatModel`, `Embedder` |
 | `ports/memory.ts` | `MemoryStore`, `KnowledgeLedger`, `KnowledgeHit` |
-| `ports/platform.ts` | Search, reader, shell, workspace, sessions, traces, learning, approvals, toolbox, clock |
+| `ports/platform.ts` | Search, reader, shell, workspace, sessions, traces, learning, profile, instructions, jobs, approvals, toolbox, clock |
 | `services/GroundingGate.ts` | The 24-hour reuse/refetch decision |
 | `services/LearningPolicy.ts` | Feedback deltas, score clamping, trust threshold |
+| `services/Cron.ts` | Five-field cron parsing, matching, and next-run calculation |
 | `services/ToolPolicy.ts` | Approve/ask/deny for every tool call |
 | `services/ContextAssembler.ts` | Token-budgeted prompt construction and compaction |
 | `value-objects/Freshness.ts` | TTLs, freshness labels, volatile query detection |
@@ -49,6 +50,10 @@ Pure logic and contracts.
 
 - `HandleUserMessage` is the agent loop. It orchestrates retrieval, grounding, prompt assembly, model streaming, tool execution, memory writes, turn recording, and tracing. It knows only ports.
 - `RecordFeedback` applies `/good` and `/bad` to the turn's memories, sources, and model stats exactly once.
+- `ManageProfile` owns the editable identity and named personas; seeding happens once from config.
+- `ManageInstructions` validates and stores global, agent, and session instruction sets.
+- `ManageJobs` validates schedules and owns job CRUD; `RunJob` executes one job as a normal agent turn in a fresh session.
+- `Daemon` polls for due jobs, claims each by advancing `next_run_at` before execution, and records every attempt.
 - `InMemoryToolbox` registers tools and enforces per-tool timeouts/output caps.
 - `config.ts` holds the validated runtime shape and defaults.
 
@@ -62,6 +67,9 @@ Pure logic and contracts.
 | `persistence/sqlite/SqliteMemoryStore` | FTS5 search, brute-force cosine, recency-weighted ranking |
 | `persistence/sqlite/SqliteKnowledgeLedger` | Upsert, TTL-aware search, supersession, confidence adjustment, stale scan |
 | `persistence/sqlite/SqliteLearningStore` | Turns, rate-once feedback, model win/loss stats |
+| `persistence/sqlite/SqliteProfileStore` | Identity row, persona CRUD, active persona seeding |
+| `persistence/sqlite/SqliteInstructionStore` | Scoped instruction CRUD with per-session filtering |
+| `persistence/sqlite/SqliteJobStore` | Jobs, due lookup, run history, interrupted-run recovery |
 | `persistence/sqlite/SqliteSessionStore` | Messages + JSONL/DB trace sink |
 | `search/DuckDuckGoSearch` | Keyless HTML search with rate-limit detection |
 | `search/WikipediaSearch` / `GoogleNewsSearch` | Secondary free providers |
@@ -78,16 +86,17 @@ Pure logic and contracts.
 `container.ts` is the only file that constructs adapters. It:
 
 1. Loads config and profiles hardware.
-2. Opens the database and repositories.
+2. Opens the database and repositories; seeds the identity from config on first run.
 3. Lists installed models, picks one, and plans `num_ctx`.
 4. Builds search/reader/workspace/shell adapters.
 5. Registers every tool in the toolbox.
-6. Constructs `ToolPolicy`, the agent, and the `RecordFeedback` use case.
-7. Exposes mutable hooks: `setModel`, `setApprovals`, `setProfile`.
+6. Constructs `ToolPolicy`, the agent, `RecordFeedback`, `ManageProfile`, `ManageInstructions`, `ManageJobs`, and `RunJob`.
+7. Exposes mutable hooks: `setModel`, `setApprovals`, and a `createDaemon()` factory.
 
 ### interface
 
-- `App.tsx` — Ink TUI: streaming buffer flushed every 60 ms, `Static` transcript, approval prompt, slash commands including `/good`, `/bad`, and `/stats`.
+- `App.tsx` — Ink TUI: streaming buffer flushed every 60 ms, `Static` transcript, approval prompt, slash commands for models, memory, feedback, identity/personas, instructions, and jobs.
+- `daemon.ts` — foreground/detached daemon lifecycle, PID lock, log file, stop/status, and job CLI output.
 - `oneShot.ts` — non-interactive mode; streams deltas to stdout, diagnostics to stderr.
 - `doctor.ts` — environment diagnostics used for support and first-run setup.
 - `args.ts`, `help.ts`, `style.ts` — CLI plumbing.
@@ -118,6 +127,9 @@ GroundingGate.decide
                           PageReader.read ───────┤
                           KnowledgeLedger.upsert ┤
                           MemoryStore.save ──────┘
+   │
+   ▼
+InstructionStore.listForSession(sessionId) ──► instructions (enabled, priority order)
    │
    ▼
 ContextAssembler.assemble
@@ -201,6 +213,40 @@ turns(id, session_id, model, user_text, assistant_text,
 
 ---
 
+## Identity and instructions
+
+`profile` is a single row; `personas` are named prompts. The active persona's prompt is what the assembler calls `profile.persona`, so switching personas is one row update plus a live `deps.profile` refresh. `config.toml`'s `[agent]` block seeds both **once**: `SqliteProfileStore.ensure()` creates a `Default` persona on first run and never overwrites later edits. If the active persona row disappears, `ensure()` heals it.
+
+Instructions are additive and scoped:
+
+- `global` and `agent` rows apply everywhere.
+- `session` rows apply only when their `session_id` matches the current session.
+- Enabled rows are injected in `priority DESC, name` order; the assembler trims them to the system-prompt budget. Disabled rows are never injected.
+- Writes go through `ManageInstructions`, which validates scope, requires a session for session scope, and rejects duplicate names within a scope.
+
+Agent-scoped instructions are not tied to a persona or session; they describe this installation's standing rules. Session instructions keep a long-running task specific without polluting future sessions.
+
+---
+
+## Scheduler and unattended runs
+
+A job is a prompt plus a five-field cron expression in local time. `ManageJobs` normalizes and validates the schedule with `Cron.ts`, computes `next_run_at`, and stores it. `RunJob` gives every attempt a fresh `session_id`, so history does not bleed between runs, while memory and knowledge stay global.
+
+`Daemon.start(signal)`:
+
+1. Marks `job_runs` rows left `running` as failed, because a previous process died mid-run.
+2. Polls `JobStore.dueAt(now)` every `pollMs` (30 s by default).
+3. For each due job, computes the next cron minute, **saves it first**, then executes. Claiming before execution means a crash or a long run cannot schedule the same minute repeatedly.
+4. Records a `job_runs` row at start, finishes it with `ok`/`error` and an excerpt of the output, then bumps `run_count` and `last_run_at`.
+
+Missed intervals collapse to one run: the next run is computed from `now`, not from the missed timestamp. Sunday is `0` or `7`, and day-of-month/day-of-week use cron's OR rule when both are restricted.
+
+The daemon is deny-all by construction. `runDaemon()` replaces the approval gateway with one that always denies, and `openarc job run` does the same, so an unattended turn can never write files or run shell commands. TUI `/job run` temporarily installs the same deny gateway and restores the interactive one afterwards.
+
+Lifecycle lives outside the domain in `interface/cli/daemon.ts`: `~/.openarc/openarc.pid` is an exclusive lock (stale files are removed), SIGINT/SIGTERM abort the poll sleep, and `--detach` re-execs the CLI with output appended to `~/.openarc/openarc.log`.
+
+---
+
 ## Persistence
 
 Single file, `~/.openarc/openarc.db`, WAL mode.
@@ -216,7 +262,14 @@ knowledge(id, claim, kind, source_url, source_title, fetched_at,
           verified_at, ttl_seconds, confidence, superseded_by,
           use_count, last_used_at, embedding, dims)
 knowledge_fts(claim)                        -- external content FTS5
-instructions(id, scope, name, content, priority, enabled, ...)
+instructions(id, scope, name, content, priority, enabled, session_id,
+            created_at, updated_at)
+profile(id=1, agent_name, user_name, active_persona_id, updated_at)
+personas(id, name UNIQUE COLLATE NOCASE, prompt, created_at, updated_at)
+jobs(id, name UNIQUE COLLATE NOCASE, cron, prompt, enabled,
+     created_at, updated_at, last_run_at, next_run_at,
+     last_status, last_error, run_count)
+job_runs(id, job_id, session_id, started_at, finished_at, status, output, error)
 turns(id, session_id, model, user_text, assistant_text, memory_ids,
       knowledge_ids, rating, note, created_at, rated_at)
 model_stats(model, ctx, tokens_per_second, tool_pass_rate, tasks, wins, ...)
@@ -228,6 +281,7 @@ Notes:
 - Recall score = `0.78 × cosine + 0.14 × importance + 0.08 × recency(half-life 30 d)`.
 - `knowledge.superseded_by` forms a chain; superseded rows are excluded from search.
 - Traces are written twice: an indexed row in `events` and a JSONL append for offline inspection.
+- `jobs.next_run_at` is ISO text and compared lexicographically; `job_runs` is the audit trail, while `jobs.run_count`/`last_run_at` are denormalized for fast listing.
 
 ---
 
@@ -239,6 +293,7 @@ Notes:
 4. **Secrets stay home.** Shell env is scrubbed; the system prompt forbids reading the config or printing secrets.
 5. **No silent tool failure.** Failures become short `ok: false` results the model can adapt to.
 6. **Time and size boxes.** Every tool has `timeoutMs` and `maxOutputChars`; HTTP calls have their own abort timeouts; oversized files are refused with advice to use `grep`/`head`.
+7. **Unattended means unattended.** The daemon and `openarc job run` force deny-all approvals, and TUI `/job run` temporarily does the same. A scheduled job cannot write files or shell out.
 
 ---
 
@@ -247,9 +302,10 @@ Notes:
 - **New tool:** implement `Tool` or call `defineTool({...})`, then register it in `composition/container.ts`. Permissions decide the approval path automatically.
 - **New model provider:** implement `ChatModel`/`Embedder` and swap it in the container. The agent does not know Ollama exists.
 - **New search provider:** implement `SearchProvider` and add it to `FallbackSearch`.
-- **New interface:** consume `HandleUserMessage.execute()`; it is an `AsyncGenerator<AgentEvent>`, so a daemon or Telegram bot needs no domain changes. Call `RecordFeedback.execute()` with the session or turn ID to expose ratings on any surface.
+- **New interface:** consume `HandleUserMessage.execute()`; it is an `AsyncGenerator<AgentEvent>`, and `interface/cli/daemon.ts` already shows the daemon pattern. Call `RecordFeedback.execute()` with the session or turn ID to expose ratings on any surface.
+- **New schedule or trigger:** `JobStore` is the port and `Daemon` is the loop. A webhook or file watcher can reuse `RunJob` without touching the agent.
 - **New feedback policy:** change the deltas in `domain/services/LearningPolicy.ts`; trust, clamping, and the grounding gate follow automatically.
-- **Instructions and skills:** the ports and prompt sections already exist; `loadInstructions()` is the stub to fill in P5.
+- **Instructions and skills:** instruction sets are live; skills are still a prompt section plus a future `skill.read` tool. Add a scope or loader by extending `InstructionStore` and `ContextAssembler`.
 - **Alternative vector index:** swap `SqliteMemoryStore.searchByVector` for `sqlite-vec` without touching the port.
 
 ---

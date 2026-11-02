@@ -3,6 +3,9 @@ import type {
   FeedbackRating,
   InstructionScope,
   InstructionSet,
+  Job,
+  JobRun,
+  JobStatus,
   Message,
   ModelStat,
   PageContent,
@@ -56,6 +59,7 @@ export interface ProfileStore {
   /** Loads the persisted identity, seeding it from `seed` on first run. */
   ensure(seed: AgentProfile, at: Date): Promise<ProfileState>;
   get(): Promise<ProfileState | undefined>;
+  /** Writes agent/user names. The persona comes from the active persona row. */
   save(profile: AgentProfile, at: Date): Promise<void>;
   listPersonas(): Promise<Persona[]>;
   persona(idOrName: string): Promise<Persona | undefined>;
@@ -72,6 +76,29 @@ export interface InstructionStore {
   save(instruction: InstructionSet): Promise<void>;
   setEnabled(id: string, enabled: boolean, at: Date): Promise<void>;
   delete(id: string): Promise<void>;
+}
+
+export interface JobStore {
+  save(job: Job): Promise<void>;
+  byIdOrName(reference: string): Promise<Job | undefined>;
+  list(): Promise<Job[]>;
+  /** Enabled jobs whose next run is at or before `now`. */
+  dueAt(now: Date): Promise<Job[]>;
+  delete(id: string): Promise<void>;
+  recordRun(run: JobRun): Promise<void>;
+  finishRun(
+    runId: string,
+    status: Exclude<JobStatus, "running">,
+    output: string | undefined,
+    error: string | undefined,
+    at: Date,
+  ): Promise<void>;
+  markResult(jobId: string, status: Exclude<JobStatus, "running">, error: string | undefined, at: Date): Promise<void>;
+  /** Bumps the run counter and records when this attempt started. */
+  markRun(jobId: string, startedAt: Date, at: Date): Promise<void>;
+  runs(jobId: string, limit: number): Promise<JobRun[]>;
+  /** Marks runs left "running" by a previous daemon as failed. */
+  recoverRunning(at: Date): Promise<number>;
 }
 
 export interface TraceStore {
@@ -93,12 +120,17 @@ export interface SessionStore {
   appendMessage(sessionId: string, message: Message): Promise<void>;
   recentMessages(sessionId: string, limit: number): Promise<Message[]>;
   newSessionId(): string;
+  /** The session bound to an interface channel, such as a Telegram chat. */
+  sessionForChannel(channel: string, key: string): Promise<string | undefined>;
+  setSessionForChannel(channel: string, key: string, sessionId: string, at: Date): Promise<void>;
 }
 
 export interface ApprovalRequest {
   call: ToolCall;
   manifest: ToolManifest;
   reason: string;
+  /** Lets a multi-chat gateway route the prompt back to the right conversation. */
+  sessionId?: string;
 }
 
 export type ApprovalDecision = "approve" | "deny" | "always";
