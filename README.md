@@ -1,6 +1,6 @@
 # openarc
 
-A local-first AI agent that runs entirely on your machine. No account, no API bill, no telemetry. It chats over [Ollama](https://ollama.com), searches the free web, remembers what it learns, and only answers facts it can point at.
+A local-first AI agent that runs entirely on your machine by default. No account, no API bill, no telemetry. It chats over [Ollama](https://ollama.com), searches the free web, remembers what it learns, and only answers facts it can point at. When you want a stronger model, you can opt into an OpenAI-compatible or Anthropic endpoint without changing anything else.
 
 ```
 ❯ what is the latest node lts?
@@ -58,14 +58,15 @@ openarc -p "summarize what changed in Node 26"
 openarc                        start the TUI
 openarc -p "question"          one-shot answer to stdout
 openarc --rate good -s <id>    rate the last turn in a session
-openarc doctor                 diagnose Ollama, RAM, search, memory
-openarc -m qwen3:0.6b          use a specific installed model
+openarc doctor                 diagnose the model, RAM, search, and memory
+openarc -m qwen3:0.6b          use a specific installed or cloud model
 openarc -s <session-id>        continue a session
 openarc jobs                   list scheduled jobs
 openarc job add <name> --cron "0 9 * * 1-5" --prompt "..."
 openarc job on|off|rm|run|runs <name>
 openarc daemon [--detach] [--poll <seconds>]
 openarc daemon status|stop
+openarc telegram               answer in Telegram DMs
 ```
 
 Inside the TUI: `/help`, `/model <name>`, `/models`, `/memory`, `/sources`, `/context`, `/good [note]`, `/bad [note]`, `/stats`, `/profile`, `/name <text>`, `/callme <text>`, `/personas`, `/persona`, `/instructions`, `/instruction`, `/jobs`, `/job`, `/new`, `/exit`.
@@ -106,6 +107,63 @@ The daemon claims a job by advancing `next_run_at` **before** execution, so a cr
 
 Unattended runs never approve dangerous tools: the daemon and `openarc job run` force deny-all, so shell and write calls are refused rather than waiting for an answer that will never come. Manual TUI runs follow the same rule and restore the interactive approval prompt afterward.
 
+## Telegram
+
+The Telegram interface uses Bot API **long polling**, so it needs no public URL, webhook, or open port. It answers direct messages only.
+
+1. Create a bot with [@BotFather](https://t.me/BotFather) and copy the token.
+2. Start in pairing mode:
+
+   ```bash
+   export OPENARC_TELEGRAM_TOKEN="123456:ABC..."
+   openarc telegram
+   ```
+
+   The bot logs a pairing notice. Send it any DM and it replies with your numeric user ID.
+
+3. Put that ID in the allowlist and restart:
+
+   ```toml
+   [telegram]
+   token = "123456:ABC..."
+   allowed_users = [123456789]   # numeric IDs are best; @usernames also work
+   approval_timeout_seconds = 120
+   ```
+
+   Or keep it in the environment:
+
+   ```bash
+   export OPENARC_TELEGRAM_ALLOW="123456789,@raunak"
+   openarc telegram
+   ```
+
+Only private chats from allowed users reach the agent. Numeric IDs never change; usernames can, so prefer IDs. Leave `allowed_users` empty to stay in pairing mode — the bot echoes IDs but will not run the agent for anyone.
+
+Each chat gets its own session, persisted in SQLite, so a restart keeps the conversation. `/new` starts a fresh session without losing global memory.
+
+```
+/help              commands and usage
+/new               start a fresh session
+/status            model, context, and session
+/stats             feedback, memory, and model scores
+/memory            memory and knowledge counts
+/sources           citations from the last answer
+/context           last context budget
+/good [note]       rate the last answer
+/bad [note]        rate it as wrong
+/model [name]      show or switch the model
+/models            installed models
+/profile           identity and persona
+/jobs              scheduled jobs
+/whoami            chat, user, and session IDs
+```
+
+Dangerous tools become an inline-keyboard prompt: **Approve**, **Always allow**, or **Deny**. No answer within `approval_timeout_seconds` is a deny. "Always allow" is scoped to that chat and tool for the life of the bot process. Callbacks are checked against the originating chat, so one conversation cannot approve another's tool call.
+
+Run `openarc telegram` and `openarc daemon` side by side if you want chat and scheduled jobs at the same time. They share the database; each process keeps its own approval policy. The bot process itself is deny-all after shutdown.
+
+`OPENARC_TELEGRAM_API_BASE` points the client at a mock Bot API server for development; leave it unset in normal use.
+
 ## Configuration
 
 Created on first run at `~/.openarc/config.toml`:
@@ -118,17 +176,23 @@ user_name = ""
 persona = "a calm, precise local agent who prefers evidence over vibes."
 
 [model]
+# "ollama" (local, free), "openai" (any compatible API), or "anthropic".
 provider = "ollama"
-name = ""                 # empty = auto-pick the best installed model
-base_url = "http://127.0.0.1:11434"
+name = ""                 # empty = auto-pick for Ollama; required for cloud
+base_url = ""             # empty = provider default (Ollama or cloud)
+api_key = ""              # cloud only; prefer OPENARC_API_KEY
 temperature = 0.4
-context_window = 0        # 0 = size from RAM + KV cache
+context_window = 0        # 0 = RAM/KV sizing, or a 32k cloud cap
 max_steps = 6
 keep_alive = "5m"
 
 [embed]
+provider = "ollama"       # local embeddings stay free
 enabled = true
-model = "nomic-embed-text"
+model = ""                # empty = nomic-embed-text or text-embedding-3-small
+base_url = ""
+api_key = ""
+dimensions = 0            # 0 = 768 for Ollama, 1536 for OpenAI
 
 [grounding]
 enabled = true
@@ -140,6 +204,11 @@ approval = "dangerous"    # "dangerous" | "all" | "none"
 network = true
 shell_timeout_ms = 30000
 
+[telegram]
+token = ""                # or OPENARC_TELEGRAM_TOKEN
+allowed_users = []        # numeric IDs or @usernames; empty = pairing mode
+approval_timeout_seconds = 120
+
 [ui]
 compact = false
 ```
@@ -149,14 +218,20 @@ Environment overrides:
 | Variable | Purpose |
 | --- | --- |
 | `OPENARC_HOME` | Move the whole data directory (config, DB, workspace, traces) |
+| `OPENARC_PROVIDER` | Override the provider (`ollama`, `openai`, `anthropic`) |
 | `OPENARC_MODEL` | Override the model name |
-| `OPENARC_BASE_URL` | Point at a different Ollama endpoint |
+| `OPENARC_BASE_URL` | Point at a different model endpoint |
+| `OPENARC_API_KEY` | Cloud key; `OPENAI_API_KEY` / `ANTHROPIC_API_KEY` also work |
+| `OPENARC_EMBED_BASE_URL` | Optional embedding endpoint override |
+| `OPENARC_EMBED_API_KEY` | Optional embedding key; falls back to the chat key |
+| `OPENARC_TELEGRAM_TOKEN` | Telegram bot token from @BotFather |
+| `OPENARC_TELEGRAM_ALLOW` | Comma-separated Telegram user IDs or @usernames |
 | `OPENARC_AUTO_APPROVE=1` | Auto-approve tool calls in one-shot mode (use with care) |
 
 Data lives in `~/.openarc/`:
 
 ```
-openarc.db      sessions, memories, knowledge, turns, profile, personas, instructions, jobs, events
+openarc.db      sessions, channel sessions, memories, knowledge, turns, profile, personas, instructions, jobs, events
 openarc.log     daemon and scheduler log
 openarc.pid     daemon lock, present only while the daemon runs
 workspace/      the only directory file tools can touch
@@ -164,6 +239,35 @@ traces/         JSONL event logs per session
 skills/         reserved for self-authored skills
 instructions/   reserved for instruction sets
 ```
+
+## Cloud models (optional)
+
+openarc uses Ollama by default and never contacts a paid API unless you explicitly change the provider. Cloud support is an adapter behind the same `ChatModel` port, so memory, tools, grounding, feedback, jobs, and Telegram keep working unchanged.
+
+```toml
+[model]
+provider = "openai"                        # or "anthropic"
+name = "gpt-4.1-mini"                      # required for cloud
+base_url = "https://api.openai.com/v1"     # optional; provider default
+api_key = ""                               # prefer the environment
+```
+
+```bash
+export OPENARC_API_KEY="..."
+openarc -m gpt-4.1-mini -p "hello"
+```
+
+- **`openai`** speaks `/v1/chat/completions` with streaming tool calls. It works with OpenAI and OpenAI-compatible gateways such as OpenRouter, Groq, Together, and local llama.cpp servers.
+- **`anthropic`** speaks the native `/v1/messages` API, including `tool_use` / `tool_result` blocks.
+- Defaults are `https://api.openai.com/v1` and `https://api.anthropic.com/v1`. Override `base_url` for a proxy or self-hosted endpoint.
+- Keys are read from `OPENARC_API_KEY`, then `OPENAI_API_KEY` / `ANTHROPIC_API_KEY`, then `[model].api_key`. They are never printed in errors or logs.
+- `-m` and `/model` switch models **within** the configured provider. Changing providers is a config change, so a cloud model is never selected by accident.
+- Cloud context is capped at 32k even when the model supports more. Set `context_window` to override the cap.
+- Embeddings stay local and free by default, even with a cloud chat model. To use OpenAI embeddings, set `[embed].provider = "openai"`; it reuses `OPENAI_API_KEY` and defaults to `text-embedding-3-small`.
+
+When a cloud provider is active, the assembled prompt — identity, retrieved memories, evidence, and tool results for that turn — is sent to that provider. Tools, storage, and embeddings remain local unless you change them. If that trade-off is not acceptable, stay on Ollama.
+
+`openarc doctor` reports the active provider, whether a key is set, reachable models, and embedding status, so a missing key or model name fails before the first paid request.
 
 ## How grounding works
 
@@ -279,9 +383,11 @@ Strict dependency direction: `domain ← application ← adapters ← compositio
 src/
   domain/          entities, events, errors, ports, services, value objects
   application/     config, agent loop, toolbox
-  adapters/        ollama, sqlite, search, reader, tools, execution, toml
+  adapters/        ollama, openai, anthropic, sqlite, search, reader, tools,
+                   execution, toml, telegram
   composition/     container.ts — the only place everything is wired
   interface/cli/   Ink TUI, one-shot mode, doctor, args
+  interface/telegram/  long-polling bot, commands, inline approvals
 ```
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the turn sequence, port contracts, and extension points.
@@ -290,12 +396,12 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the turn sequence, port con
 
 ```bash
 pnpm typecheck     # tsc --noEmit
-pnpm test          # vitest, 129 tests
+pnpm test          # vitest, 180 tests
 pnpm test:watch
 pnpm doctor
 ```
 
-The test suite covers freshness/TTL logic, the grounding gate, feedback policy, profile/persona and instruction management, cron parsing and scheduling, job execution and daemon recovery, CLI parsing, context budgeting, the full agent loop (with fake models and tools), tool policy, and the SQLite repositories.
+The test suite covers freshness/TTL logic, the grounding gate, feedback policy, profile/persona and instruction management, cron parsing and scheduling, job execution and daemon recovery, Telegram Bot API mapping and bot routing, approval timeouts, OpenAI/Anthropic streaming and tool-call assembly, cloud configuration, CLI parsing, context budgeting, the full agent loop (with fake models and tools), tool policy, and the SQLite repositories.
 
 ## Status and roadmap
 
@@ -310,11 +416,11 @@ Working today:
 - File, shell, memory, and time tools with an approval policy
 - Ink TUI and one-shot CLI
 - Always-on daemon with cron jobs, safe unattended approvals, and run history
+- Telegram DMs with per-chat sessions, inline approvals, and the same memory and feedback loop
+- Optional cloud models: OpenAI-compatible APIs and native Anthropic, defaulting back to Ollama
 
 Not built yet:
 
-- Telegram interface
-- Optional cloud models (OpenAI-compatible + native Anthropic)
 - Agent-authored skills and tools during idle time (with approval)
 
 ## License

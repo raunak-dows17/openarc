@@ -2,10 +2,8 @@ import { mkdirSync } from "node:fs";
 import type { ApprovalGateway, Clock } from "../domain/ports/platform";
 import type { ContextPlan } from "../domain/value-objects/SystemBudget";
 import type { AgentProfile, HardwareProfile, ModelSpec } from "../domain/entities";
-import { planContext } from "../domain/value-objects/SystemBudget";
 import { ContextAssembler } from "../domain/services/ContextAssembler";
 import { ToolPolicy } from "../domain/services/ToolPolicy";
-import { ConfigError, ProviderError } from "../domain/errors";
 import { loadConfig } from "../adapters/config/TomlConfig";
 import { SystemProfiler } from "../adapters/config/SystemProfiler";
 import { Database } from "../adapters/persistence/sqlite/Database";
@@ -16,8 +14,14 @@ import { SqliteInstructionStore } from "../adapters/persistence/sqlite/SqliteIns
 import { SqliteJobStore } from "../adapters/persistence/sqlite/SqliteJobStore";
 import { SqliteProfileStore } from "../adapters/persistence/sqlite/SqliteProfileStore";
 import { SqliteSessionStore, SqliteTraceStore } from "../adapters/persistence/sqlite/SqliteSessionStore";
-import { OllamaChatModel } from "../adapters/llm/ollama/OllamaChatModel";
-import { OllamaEmbedder } from "../adapters/llm/ollama/OllamaEmbedder";
+import {
+  assertCloudReady,
+  buildChatModel,
+  buildEmbedder,
+  chooseModelName,
+  planFor,
+  type ProviderModel,
+} from "./models";
 import { DuckDuckGoSearch } from "../adapters/search/DuckDuckGoSearch";
 import { FallbackSearch } from "../adapters/search/FallbackSearch";
 import { GoogleNewsSearch, WikipediaSearch } from "../adapters/search/WikipediaSearch";
@@ -39,15 +43,6 @@ import { memoryTools } from "../adapters/tools/MemoryTools";
 import { shellTool } from "../adapters/tools/ShellTool";
 import { systemTools } from "../adapters/tools/SystemTools";
 import type { Embedder as EmbedderPort } from "../domain/ports/chat";
-
-const PREFERRED_MODELS = [
-  "qwen3:8b",
-  "qwen3:4b",
-  "llama3.1:8b",
-  "gemma3:4b",
-  "qwen2.5-coder:7b",
-  "qwen3:0.6b",
-];
 
 const clock: Clock = { now: () => new Date() };
 
@@ -100,7 +95,7 @@ export interface OpenArc {
   jobStore: SqliteJobStore;
   runJob: RunJob;
   createDaemon(options?: DaemonOptions): Daemon;
-  ollama: OllamaChatModel;
+  models: ProviderModel;
   toolbox: InMemoryToolbox;
   agent: HandleUserMessage;
   search: FallbackSearch;
@@ -108,41 +103,6 @@ export interface OpenArc {
   setModel(name: string): Promise<void>;
   setApprovals(gateway: ApprovalGateway): void;
   close(): void;
-}
-
-function chooseModel(
-  requested: string,
-  installed: Array<{ name: string; sizeBytes: number }>,
-): string {
-  if (installed.length === 0) {
-    throw new ConfigError(
-      "No Ollama models are installed.",
-      "Run `ollama pull qwen3:8b` (about 5 GB), then try again.",
-    );
-  }
-
-  if (requested) {
-    const found =
-      installed.find((model) => model.name === requested) ??
-      installed.find((model) => model.name === `${requested}:latest`) ??
-      installed.find((model) => model.name.startsWith(`${requested}:`));
-    if (found) return found.name;
-    throw new ConfigError(
-      `Model "${requested}" is not installed.`,
-      `Installed: ${installed.map((model) => model.name).join(", ")}. Run \`ollama pull ${requested}\`.`,
-    );
-  }
-
-  for (const name of PREFERRED_MODELS) {
-    const found =
-      installed.find((model) => model.name === name) ??
-      installed.find((model) => model.name.startsWith(`${name.split(":")[0]}:`));
-    if (found) return found.name;
-  }
-
-  const first = installed[0];
-  if (!first) throw new ConfigError("No Ollama models are installed.");
-  return first.name;
 }
 
 export async function createContainer(options: ContainerOptions = {}): Promise<OpenArc> {
@@ -164,16 +124,17 @@ export async function createContainer(options: ContainerOptions = {}): Promise<O
   const jobStore = new SqliteJobStore(db);
   const seededProfile = await profileStore.ensure(profileFrom(config), clock.now());
 
-  const ollama = new OllamaChatModel(config.model.baseUrl);
-  const installed = await ollama.listModels();
-  const modelName = chooseModel(options.model ?? config.model.name, installed);
-  const initialSpec = await ollama.describe(modelName);
-  const initialPlan = planContext(hardware, initialSpec, config.model.contextWindow);
+  const model = buildChatModel(config);
+  const requestedModel = options.model ?? config.model.name;
+  const installed = config.model.provider === "ollama" ? await model.listModels() : [];
+  const modelName = chooseModelName(config, requestedModel, installed);
+  const initialSpec = await model.describe(modelName);
+  const initialPlan = planFor(config, hardware, initialSpec);
 
   let spec = initialSpec;
   let plan = initialPlan;
 
-  const embedderModel = new OllamaEmbedder(config.model.baseUrl, config.embed.model);
+  const embedderModel = buildEmbedder(config);
   const embedderReady = config.embed.enabled ? await embedderModel.available() : false;
   const embedder: EmbedderPort | null = embedderReady ? embedderModel : null;
 
@@ -208,7 +169,7 @@ export async function createContainer(options: ContainerOptions = {}): Promise<O
   });
 
   const deps: AgentDeps = {
-    chatModel: ollama,
+    chatModel: model,
     embedder,
     memory,
     knowledge,
@@ -287,16 +248,22 @@ export async function createContainer(options: ContainerOptions = {}): Promise<O
         log: options.log ?? ((line: string) => console.log(line)),
         sleep: options.sleep ?? abortableSleep,
       }),
-    ollama,
+    models: model,
     toolbox,
     agent,
     search,
     reader,
     setModel: async (name: string) => {
-      const models = await ollama.listModels();
-      const chosen = chooseModel(name, models);
-      const nextSpec = await ollama.describe(chosen);
-      const nextPlan = planContext(hardware, nextSpec, config.model.contextWindow);
+      const requested = name.trim();
+      let chosen = requested;
+      if (config.model.provider === "ollama") {
+        const models = await model.listModels();
+        chosen = chooseModelName(config, requested, models);
+      } else {
+        assertCloudReady(config, requested);
+      }
+      const nextSpec = await model.describe(chosen);
+      const nextPlan = planFor(config, hardware, nextSpec);
       spec = nextSpec;
       plan = nextPlan;
       deps.modelName = nextSpec.name;

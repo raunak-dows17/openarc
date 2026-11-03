@@ -81,3 +81,29 @@ export function planContext(
 
   return { numCtx, kvBytesPerToken: perToken, weightsBytes, availableBytes, preferredCap, rationale };
 }
+
+/**
+ * Cloud models have no local KV cache, so only the model's window and a
+ * deliberate self-imposed cap matter. Keeping the cap at 32k matches the
+ * project's "small context" philosophy and keeps token costs predictable.
+ */
+export function planCloudContext(spec: ModelSpec, overrideNumCtx = 0): ContextPlan {
+  const modelMax = spec.contextLength > 0 ? spec.contextLength : 32_768;
+  const preferredCap = 32_768;
+  let numCtx = Math.min(modelMax, preferredCap);
+  numCtx = Math.floor(numCtx / 1024) * 1024;
+  numCtx = Math.max(2048, numCtx);
+
+  if (overrideNumCtx > 0) {
+    numCtx = Math.max(1024, Math.min(overrideNumCtx, modelMax));
+  }
+
+  return {
+    numCtx,
+    kvBytesPerToken: 0,
+    weightsBytes: 0,
+    availableBytes: 0,
+    preferredCap,
+    rationale: `cloud · model window ${modelMax} · cap ${preferredCap}`,
+  };
+}

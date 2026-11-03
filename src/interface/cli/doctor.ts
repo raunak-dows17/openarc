@@ -2,8 +2,7 @@ import { statSync } from "node:fs";
 import { loadConfig } from "../../adapters/config/TomlConfig";
 import { profileFrom } from "../../application/config";
 import { SystemProfiler } from "../../adapters/config/SystemProfiler";
-import { OllamaChatModel } from "../../adapters/llm/ollama/OllamaChatModel";
-import { OllamaEmbedder } from "../../adapters/llm/ollama/OllamaEmbedder";
+import { buildChatModel, buildEmbedder, chooseOllamaModel, planFor } from "../../composition/models";
 import { Database } from "../../adapters/persistence/sqlite/Database";
 import { SqliteKnowledgeLedger } from "../../adapters/persistence/sqlite/SqliteKnowledgeLedger";
 import { SqliteLearningStore } from "../../adapters/persistence/sqlite/SqliteLearningStore";
@@ -13,7 +12,6 @@ import { SqliteProfileStore } from "../../adapters/persistence/sqlite/SqliteProf
 import { SqliteMemoryStore } from "../../adapters/persistence/sqlite/SqliteMemoryStore";
 import { DuckDuckGoSearch } from "../../adapters/search/DuckDuckGoSearch";
 import { toMessage } from "../../domain/errors";
-import { planContext } from "../../domain/value-objects/SystemBudget";
 import { VERSION } from "../../version";
 import { bytes, heading, row, style } from "./style";
 
@@ -29,42 +27,46 @@ export async function runDoctor(options: { model?: string } = {}): Promise<numbe
   lines.push(row("node", process.version));
   lines.push(row("home", config.paths.home));
 
-  lines.push(heading("ollama"));
+  lines.push(heading("model"));
+  lines.push(row("provider", config.model.provider));
   lines.push(row("endpoint", config.model.baseUrl));
-  const ollama = new OllamaChatModel(config.model.baseUrl);
+  const provider = buildChatModel(config);
 
-  let installed: Array<{ name: string; sizeBytes: number; parameters?: string; family?: string }> = [];
+  if (config.model.provider !== "ollama") {
+    lines.push(row("api key", config.model.apiKey ? style.green("set") : style.yellow("missing")));
+  }
+
+  let installed: Array<{ name: string; sizeBytes: number }> = [];
+  let listError: string | undefined;
   try {
-    installed = await ollama.listModels();
-    lines.push(row("status", style.green(`up · ${installed.length} model(s)`)));
+    installed = await provider.listModels();
   } catch (error) {
-    lines.push(row("status", style.red("down")));
-    lines.push(row("error", toMessage(error)));
-    lines.push("");
-    lines.push(style.yellow("Start Ollama with `ollama serve`, then run this again."));
-    console.log(lines.join("\n"));
-    return 1;
+    listError = toMessage(error);
   }
 
-  if (installed.length === 0) {
-    lines.push(row("models", style.yellow("none installed")));
-    lines.push("");
-    lines.push(style.yellow("Install one with `ollama pull qwen3:8b` (about 5 GB)."));
-    console.log(lines.join("\n"));
-    return 1;
-  }
+  if (config.model.provider === "ollama") {
+    if (listError) {
+      lines.push(row("status", style.red("down")));
+      lines.push(row("error", listError));
+      lines.push("");
+      lines.push(style.yellow("Start Ollama with `ollama serve`, then run this again."));
+      console.log(lines.join("\n"));
+      return 1;
+    }
 
-  const wanted =
-    options.model ||
-    config.model.name ||
-    installed.find((model) => model.name === "qwen3:8b")?.name ||
-    installed[0]?.name;
-  const chosen = installed.find((model) => model.name === wanted) ?? installed[0];
+    if (installed.length === 0) {
+      lines.push(row("models", style.yellow("none installed")));
+      lines.push("");
+      lines.push(style.yellow("Install one with `ollama pull qwen3:8b` (about 5 GB)."));
+      console.log(lines.join("\n"));
+      return 1;
+    }
 
-  if (chosen) {
+    const chosen = chooseOllamaModel(options.model || config.model.name, installed);
+    lines.push(row("status", style.green(`up · ${installed.length} model(s)`)));
     try {
-      const spec = await ollama.describe(chosen.name);
-      const plan = planContext(hardware, spec, config.model.contextWindow);
+      const spec = await provider.describe(chosen);
+      const plan = planFor(config, hardware, spec);
       lines.push(
         row(
           "model",
@@ -74,21 +76,56 @@ export async function runDoctor(options: { model?: string } = {}): Promise<numbe
       lines.push(row("context", `${plan.numCtx} tokens · kv ${(plan.kvBytesPerToken / 1024).toFixed(0)} KB/token`));
       lines.push(row("why", style.dim(plan.rationale)));
     } catch (error) {
-      lines.push(row("model", style.red(`could not inspect ${chosen.name}: ${toMessage(error)}`)));
+      lines.push(row("model", style.red(`could not inspect ${chosen}: ${toMessage(error)}`)));
+    }
+    lines.push(row("installed", installed.map((model) => model.name).join(", ")));
+  } else {
+    lines.push(
+      row(
+        "status",
+        listError
+          ? style.yellow("model list unavailable")
+          : style.green(`up · ${installed.length} model(s)`),
+      ),
+    );
+    if (listError) lines.push(row("error", style.dim(listError)));
+
+    const chosen = (options.model || config.model.name).trim();
+    if (!chosen) {
+      lines.push(row("model", style.red("not configured — set [model].name")));
+    } else {
+      try {
+        const spec = await provider.describe(chosen);
+        const plan = planFor(config, hardware, spec);
+        lines.push(row("model", `${style.cyan(spec.name)} · ${spec.family ?? "cloud"}`));
+        lines.push(row("context", `${plan.numCtx} tokens · ${style.dim(plan.rationale)}`));
+      } catch (error) {
+        lines.push(row("model", style.red(`could not inspect ${chosen}: ${toMessage(error)}`)));
+      }
+    }
+
+    if (installed.length > 0) {
+      const names = installed.slice(0, 8).map((model) => model.name);
+      const more = installed.length > names.length ? ` … +${installed.length - names.length}` : "";
+      lines.push(row("available", `${names.join(", ")}${more}`));
     }
   }
 
-  lines.push(row("installed", installed.map((model) => model.name).join(", ")));
-
-  const embedder = new OllamaEmbedder(config.model.baseUrl, config.embed.model);
+  const embedder = buildEmbedder(config);
   const embedderReady = config.embed.enabled ? await embedder.available() : false;
+  const embedHint =
+    config.embed.provider === "ollama"
+      ? `ollama pull ${config.embed.model}`
+      : "check [embed].api_key and [embed].model";
   lines.push(
     row(
       "embeddings",
-      embedderReady
-        ? style.green(`${config.embed.model} · ready`)
-        : style.yellow(`${config.embed.model} · not ready (keyword search only)`) +
-          `\n${" ".repeat(16)}${style.dim(`ollama pull ${config.embed.model}`)}`,
+      !config.embed.enabled
+        ? style.dim("off")
+        : embedderReady
+          ? style.green(`${config.embed.provider} · ${config.embed.model} · ready`)
+          : style.yellow(`${config.embed.provider} · ${config.embed.model} · not ready (keyword search only)`) +
+            `\n${" ".repeat(16)}${style.dim(embedHint)}`,
     ),
   );
 
@@ -157,6 +194,21 @@ export async function runDoctor(options: { model?: string } = {}): Promise<numbe
         : style.dim("off — set [telegram].token or OPENARC_TELEGRAM_TOKEN"),
     ),
   );
+
+  if (
+    config.model.provider !== "ollama" &&
+    (!config.model.apiKey || !config.model.name.trim())
+  ) {
+    lines.push("");
+    lines.push(
+      style.yellow(
+        "Cloud model is not configured. Set [model].name and [model].api_key " +
+          '(or OPENARC_API_KEY), or switch back with [model].provider = "ollama".',
+      ),
+    );
+    console.log(lines.join("\n"));
+    return 1;
+  }
 
   lines.push("");
   lines.push(`${style.green("ready")} ${style.dim("· run `openarc` to start chatting")}`);

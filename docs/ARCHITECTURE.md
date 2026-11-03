@@ -5,12 +5,14 @@ openarc is a Clean Architecture TypeScript app with one hard rule: **the domain 
 ```
 ┌───────────────────────────────────────────────┐
 │ interface/cli      Ink TUI · one-shot · doctor│
+│ interface/telegram Telegram bot · approvals   │
 ├───────────────────────────────────────────────┤
 │ composition        container.ts (wiring)      │
 ├───────────────────────────────────────────────┤
-│ adapters           ollama · sqlite · search   │
-│                    reader · tools · execution │
-│                    toml · profiler            │
+│ adapters           ollama · openai · anthropic │
+│                    sqlite · search · reader    │
+│                    tools · execution · telegram│
+│                    toml · profiler             │
 ├───────────────────────────────────────────────┤
 │ application        HandleUserMessage · config │
 ├───────────────────────────────────────────────┤
@@ -33,17 +35,18 @@ Pure logic and contracts.
 | --- | --- |
 | `entities.ts` | `Message`, `Memory`, `KnowledgeEntry`, `TurnRecord`, `ModelStat`, `AgentProfile`, `Persona`, `InstructionSet`, `Job`, `JobRun`, `ToolCall`, `ModelSpec`, `ContextReport`, … |
 | `events.ts` | The `AgentEvent` union the interface renders |
-| `errors.ts` | Typed errors (`ConfigError`, `ProviderError`, `ToolError`, `PolicyError`, `StorageError`) |
+| `errors.ts` | Typed errors (`ConfigError`, `ProviderError`, `ToolError`, `PolicyError`, `StorageError`, `TelegramError`) |
 | `ports/chat.ts` | `ChatModel`, `Embedder` |
 | `ports/memory.ts` | `MemoryStore`, `KnowledgeLedger`, `KnowledgeHit` |
 | `ports/platform.ts` | Search, reader, shell, workspace, sessions, traces, learning, profile, instructions, jobs, approvals, toolbox, clock |
+| `ports/telegram.ts` | `TelegramApi`, update/message/callback DTOs, inline buttons |
 | `services/GroundingGate.ts` | The 24-hour reuse/refetch decision |
 | `services/LearningPolicy.ts` | Feedback deltas, score clamping, trust threshold |
 | `services/Cron.ts` | Five-field cron parsing, matching, and next-run calculation |
 | `services/ToolPolicy.ts` | Approve/ask/deny for every tool call |
 | `services/ContextAssembler.ts` | Token-budgeted prompt construction and compaction |
 | `value-objects/Freshness.ts` | TTLs, freshness labels, volatile query detection |
-| `value-objects/SystemBudget.ts` | RAM → `num_ctx` planning from real model metadata |
+| `value-objects/SystemBudget.ts` | RAM → `num_ctx` planning locally, 32k cap remotely |
 | `value-objects/Tokens.ts` | Cheap token estimation and budget shares |
 
 ### application
@@ -63,6 +66,10 @@ Pure logic and contracts.
 | --- | --- |
 | `llm/ollama/OllamaChatModel` | Streaming NDJSON `/api/chat`, tool-call parsing, `/api/show` metadata |
 | `llm/ollama/OllamaEmbedder` | `/api/embed` with availability check |
+| `llm/openai/OpenAiChatModel` | Streaming SSE `/chat/completions`, tool-call deltas, usage, `/models` |
+| `llm/openai/OpenAiEmbedder` | Optional OpenAI-compatible `/embeddings` client |
+| `llm/anthropic/AnthropicChatModel` | Native streaming Messages API with `tool_use` / `tool_result` blocks |
+| `llm/sse.ts` | Shared Server-Sent Events framing and `FetchLike` |
 | `persistence/sqlite/Database` | Schema, FTS5 tables/triggers, WAL, meta |
 | `persistence/sqlite/SqliteMemoryStore` | FTS5 search, brute-force cosine, recency-weighted ranking |
 | `persistence/sqlite/SqliteKnowledgeLedger` | Upsert, TTL-aware search, supersession, confidence adjustment, stale scan |
@@ -70,7 +77,7 @@ Pure logic and contracts.
 | `persistence/sqlite/SqliteProfileStore` | Identity row, persona CRUD, active persona seeding |
 | `persistence/sqlite/SqliteInstructionStore` | Scoped instruction CRUD with per-session filtering |
 | `persistence/sqlite/SqliteJobStore` | Jobs, due lookup, run history, interrupted-run recovery |
-| `persistence/sqlite/SqliteSessionStore` | Messages + JSONL/DB trace sink |
+| `persistence/sqlite/SqliteSessionStore` | Messages, channel→session mappings, JSONL/DB trace sink |
 | `search/DuckDuckGoSearch` | Keyless HTML search with rate-limit detection |
 | `search/WikipediaSearch` / `GoogleNewsSearch` | Secondary free providers |
 | `search/FallbackSearch` | Ordered merge with per-provider failure isolation |
@@ -80,6 +87,7 @@ Pure logic and contracts.
 | `execution/LocalShellRunner` | `spawn` with scrubbed env, timeout, and kill escalation |
 | `config/TomlConfig` | TOML + zod validation, first-run file creation |
 | `config/SystemProfiler` | CPU/RAM/OS facts for context planning |
+| `telegram/TelegramBotApi` | Bot API client: long polling, send/edit, callback answers, typing actions |
 
 ### composition
 
@@ -87,7 +95,7 @@ Pure logic and contracts.
 
 1. Loads config and profiles hardware.
 2. Opens the database and repositories; seeds the identity from config on first run.
-3. Lists installed models, picks one, and plans `num_ctx`.
+3. Builds the configured provider (`composition/models.ts`), chooses a model, and plans `num_ctx` — RAM-aware for Ollama, a 32k cap for cloud.
 4. Builds search/reader/workspace/shell adapters.
 5. Registers every tool in the toolbox.
 6. Constructs `ToolPolicy`, the agent, `RecordFeedback`, `ManageProfile`, `ManageInstructions`, `ManageJobs`, and `RunJob`.
@@ -96,6 +104,8 @@ Pure logic and contracts.
 ### interface
 
 - `App.tsx` — Ink TUI: streaming buffer flushed every 60 ms, `Static` transcript, approval prompt, slash commands for models, memory, feedback, identity/personas, instructions, and jobs.
+- `telegram.ts` — `openarc telegram` lifecycle: config/token check, SIGINT/SIGTERM abort, and pairing-mode notice.
+- `interface/telegram/` — long-polling bot, allowlist, command router, per-chat session queue, and inline approval gateway.
 - `daemon.ts` — foreground/detached daemon lifecycle, PID lock, log file, stop/status, and job CLI output.
 - `oneShot.ts` — non-interactive mode; streams deltas to stdout, diagnostics to stderr.
 - `doctor.ts` — environment diagnostics used for support and first-run setup.
@@ -247,6 +257,52 @@ Lifecycle lives outside the domain in `interface/cli/daemon.ts`: `~/.openarc/ope
 
 ---
 
+## Telegram interface
+
+The bot is a second front end over the same `HandleUserMessage` loop. It uses Bot API **long polling** (`getUpdates`), so there is no webhook, public URL, or inbound port. The poll loop stays responsive while a turn runs: updates are dispatched asynchronously, messages from one chat are serialized through a promise queue, and approval callbacks are handled immediately rather than waiting behind a turn.
+
+Security is layered:
+
+1. Only `private` chats are processed.
+2. `[telegram].allowed_users` matches numeric IDs exactly and usernames case-insensitively (with or without `@`). There are no wildcards.
+3. An empty allowlist is **pairing mode**: the bot echoes the sender's user ID but refuses to run the agent for anyone.
+4. Callback data contains an opaque approval ID; the pending record also stores the originating chat, and a callback from another chat is rejected.
+5. The bot process installs a deny-all gateway when it shuts down.
+
+Session routing lives in SQLite, not memory:
+
+```
+channel_sessions(channel, channel_key) → session_id
+```
+
+The channel is `telegram` and the key is the chat ID. The first message creates a session; `/new` rotates the mapping but keeps global memory and knowledge. A restart therefore resumes the same conversation.
+
+`ApprovalRequest` carries the session ID. `TelegramApprovalGateway` maps that to the chat that started the turn, sends an inline keyboard, and stores the resolver under a short random callback ID. Timeout (default 120 s) resolves as deny. "Always allow" is kept per chat and tool for the process lifetime. Because the gateway is shared by every chat, concurrent conversations cannot resolve each other's prompts.
+
+---
+
+## Model providers
+
+The agent loop depends only on the `ChatModel` port. Three adapters implement it:
+
+| Provider | Transport | Tool calls | Notes |
+| --- | --- | --- | --- |
+| `ollama` | NDJSON `/api/chat` | `tool_calls` in the message | Local, default, free |
+| `openai` | SSE `/v1/chat/completions` | streamed `tool_calls` deltas reassembled by index | Works with any OpenAI-compatible API |
+| `anthropic` | SSE `/v1/messages` | `tool_use` blocks plus `input_json_delta` | System prompt is top-level; tool results become `tool_result` blocks |
+
+`composition/models.ts` is the provider factory and owns cloud validation. A non-Ollama provider must have a model name and an API key before the first request; `assertCloudReady` runs at startup and in `setModel`. The default remains `ollama`, so the zero-cost path never touches a paid endpoint.
+
+Context planning differs by provider. Ollama uses real model metadata and local RAM (`planContext`). Cloud providers use `planCloudContext`, which ignores RAM, respects the model window, and applies a 32k cap unless `context_window` is set. This keeps prompts small and token costs predictable.
+
+`ModelMessage` carries both `toolName` (Ollama's result convention) and `toolCallId` (OpenAI/Anthropic correlation). The agent loop sets both, so the same conversation can be replayed through any adapter. The Anthropic adapter additionally groups consecutive tool results into one user message, which is what the Messages API expects.
+
+Embeddings are independent of chat. `[embed].provider` defaults to `ollama`, keeping memory local and free even when the chat model is remote. `OpenAiEmbedder` is the opt-in alternative.
+
+Keys are read from config or the environment and are never logged. HTTP failures become `ProviderError`s with a provider-specific hint (bad key, missing model, rate limit) and never include request headers.
+
+---
+
 ## Persistence
 
 Single file, `~/.openarc/openarc.db`, WAL mode.
@@ -254,6 +310,7 @@ Single file, `~/.openarc/openarc.db`, WAL mode.
 ```
 sessions(id, title, created_at, updated_at)
 messages(id, session_id, role, content, tool_calls, tool_name, created_at)
+channel_sessions(channel, channel_key, session_id, updated_at)
 events(seq, session_id, type, payload, created_at)
 memories(id, kind, content, importance, confidence, source_url,
          created_at, last_used_at, use_count, session_id, embedding, dims)
@@ -282,6 +339,7 @@ Notes:
 - `knowledge.superseded_by` forms a chain; superseded rows are excluded from search.
 - Traces are written twice: an indexed row in `events` and a JSONL append for offline inspection.
 - `jobs.next_run_at` is ISO text and compared lexicographically; `job_runs` is the audit trail, while `jobs.run_count`/`last_run_at` are denormalized for fast listing.
+- `channel_sessions` survives restarts, so a Telegram chat keeps its conversation without holding state in the bot process.
 
 ---
 
@@ -294,6 +352,7 @@ Notes:
 5. **No silent tool failure.** Failures become short `ok: false` results the model can adapt to.
 6. **Time and size boxes.** Every tool has `timeoutMs` and `maxOutputChars`; HTTP calls have their own abort timeouts; oversized files are refused with advice to use `grep`/`head`.
 7. **Unattended means unattended.** The daemon and `openarc job run` force deny-all approvals, and TUI `/job run` temporarily does the same. A scheduled job cannot write files or shell out.
+8. **Remote chat is still local.** The Telegram bot accepts only allowlisted DMs. Tools, memory, model, and database remain on the machine; no message content is sent anywhere except Telegram itself and the same web tools the CLI uses. Approval callbacks are bound to the originating chat and expire into deny.
 
 ---
 
@@ -302,7 +361,7 @@ Notes:
 - **New tool:** implement `Tool` or call `defineTool({...})`, then register it in `composition/container.ts`. Permissions decide the approval path automatically.
 - **New model provider:** implement `ChatModel`/`Embedder` and swap it in the container. The agent does not know Ollama exists.
 - **New search provider:** implement `SearchProvider` and add it to `FallbackSearch`.
-- **New interface:** consume `HandleUserMessage.execute()`; it is an `AsyncGenerator<AgentEvent>`, and `interface/cli/daemon.ts` already shows the daemon pattern. Call `RecordFeedback.execute()` with the session or turn ID to expose ratings on any surface.
+- **New interface:** consume `HandleUserMessage.execute()`; it is an `AsyncGenerator<AgentEvent>`. `interface/telegram/TelegramBot.ts` shows the long-poll/queue pattern and `interface/cli/daemon.ts` shows the unattended pattern. Call `RecordFeedback.execute()` with the session or turn ID to expose ratings on any surface.
 - **New schedule or trigger:** `JobStore` is the port and `Daemon` is the loop. A webhook or file watcher can reuse `RunJob` without touching the agent.
 - **New feedback policy:** change the deltas in `domain/services/LearningPolicy.ts`; trust, clamping, and the grounding gate follow automatically.
 - **Instructions and skills:** instruction sets are live; skills are still a prompt section plus a future `skill.read` tool. Add a scope or loader by extending `InstructionStore` and `ContextAssembler`.

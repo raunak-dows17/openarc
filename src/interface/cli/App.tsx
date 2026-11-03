@@ -243,10 +243,16 @@ export function App({ container, sessionId: initialSession }: Props) {
         push("meta", "started a new session");
         return;
       case "/models": {
-        const models = await container.ollama.listModels();
+        const models = await container.models.listModels();
         push(
           "meta",
-          models.map((entry) => `- ${entry.name} (${(entry.sizeBytes / 1024 ** 3).toFixed(1)} GB)`).join("\n"),
+          models
+            .map((entry) =>
+              entry.sizeBytes > 0
+                ? `- ${entry.name} (${(entry.sizeBytes / 1024 ** 3).toFixed(1)} GB)`
+                : `- ${entry.name}`,
+            )
+            .join("\n") || "no models",
         );
         return;
       }

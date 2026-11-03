@@ -4,7 +4,13 @@ import { join } from "node:path";
 import { parse } from "smol-toml";
 import { z } from "zod";
 import { ConfigError } from "../../domain/errors";
-import { defaultConfig, type OpenArcConfig } from "../../application/config";
+import {
+  DEFAULT_EMBED_DIMENSIONS,
+  DEFAULT_EMBED_MODELS,
+  defaultBaseUrl,
+  defaultConfig,
+  type OpenArcConfig,
+} from "../../application/config";
 
 const DEFAULT_TOML = `# openarc configuration
 # Everything here is local. No account, no telemetry.
@@ -15,19 +21,34 @@ user_name = ""
 persona = "a calm, precise local agent who prefers evidence over vibes."
 
 [model]
+# "ollama" runs locally and is free. "openai" works with any
+# OpenAI-compatible API (OpenAI, OpenRouter, Groq, Together, llama.cpp).
+# "anthropic" uses the native Messages API.
 provider = "ollama"
-# Leave empty to auto-pick the best installed model.
+# Leave empty for Ollama to auto-pick. Required for cloud providers.
 name = ""
-base_url = "http://127.0.0.1:11434"
+# Leave empty to use Ollama at http://127.0.0.1:11434, or the cloud
+# provider default (https://api.openai.com/v1 / https://api.anthropic.com/v1).
+base_url = ""
+# Cloud only. Prefer OPENARC_API_KEY, OPENAI_API_KEY, or ANTHROPIC_API_KEY.
+api_key = ""
 temperature = 0.4
 # 0 = size it automatically from RAM and the model's KV cache.
+# Cloud providers treat 0 as a 32k self-imposed cap.
 context_window = 0
 max_steps = 6
 keep_alive = "5m"
 
 [embed]
+# Keeping embeddings on Ollama is free even when chat runs in the cloud.
+provider = "ollama"
 enabled = true
-model = "nomic-embed-text"
+# Empty / 0 = provider default: nomic-embed-text (768) or
+# text-embedding-3-small (1536).
+model = ""
+base_url = ""
+api_key = ""
+dimensions = 0
 
 [grounding]
 # Reuse knowledge that is younger than its TTL; re-fetch older facts.
@@ -43,7 +64,7 @@ shell_timeout_ms = 30000
 
 [telegram]
 # Create a bot with @BotFather and paste the token here, or set
-# OPENARC_TELEGRAM_TOKEN. Leave empty to disable `openarc telegram`.
+# OPENARC_TELEGRAM_TOKEN. Leave empty to disable the openarc telegram command.
 token = ""
 # Numeric user IDs or @usernames. Everyone else is ignored.
 # Empty starts pairing mode: message the bot to learn your user ID.
@@ -65,9 +86,10 @@ const RawSchema = z.object({
     .optional(),
   model: z
     .object({
-      provider: z.literal("ollama").optional(),
+      provider: z.enum(["ollama", "openai", "anthropic"]).optional(),
       name: z.string().optional(),
-      base_url: z.string().url().optional(),
+      base_url: z.union([z.string().url(), z.literal("")]).optional(),
+      api_key: z.string().optional(),
       temperature: z.number().min(0).max(2).optional(),
       context_window: z.number().int().min(0).max(131072).optional(),
       max_steps: z.number().int().min(1).max(30).optional(),
@@ -76,8 +98,12 @@ const RawSchema = z.object({
     .optional(),
   embed: z
     .object({
+      provider: z.enum(["ollama", "openai"]).optional(),
       enabled: z.boolean().optional(),
       model: z.string().optional(),
+      base_url: z.union([z.string().url(), z.literal("")]).optional(),
+      api_key: z.string().optional(),
+      dimensions: z.number().int().min(0).max(8192).optional(),
     })
     .optional(),
   grounding: z
@@ -142,17 +168,27 @@ export function loadConfig(home = openArcHome()): OpenArcConfig {
     if (raw.agent.user_name !== undefined) config.agent.userName = raw.agent.user_name;
     if (raw.agent.persona) config.agent.persona = raw.agent.persona;
   }
+
+  const fileBaseUrl = raw.model?.base_url;
+  const fileEmbedModel = raw.embed?.model;
+  const fileEmbedBaseUrl = raw.embed?.base_url;
+  const fileEmbedDimensions = raw.embed?.dimensions;
+
   if (raw.model) {
-    if (raw.model.name !== undefined) config.model.name = raw.model.name;
-    if (raw.model.base_url) config.model.baseUrl = raw.model.base_url;
+    if (raw.model.provider) config.model.provider = raw.model.provider;
+    if (raw.model.name !== undefined) config.model.name = raw.model.name.trim();
+    if (raw.model.api_key !== undefined) config.model.apiKey = raw.model.api_key.trim();
     if (raw.model.temperature !== undefined) config.model.temperature = raw.model.temperature;
     if (raw.model.context_window !== undefined) config.model.contextWindow = raw.model.context_window;
     if (raw.model.max_steps !== undefined) config.model.maxSteps = raw.model.max_steps;
     if (raw.model.keep_alive) config.model.keepAlive = raw.model.keep_alive;
   }
   if (raw.embed) {
+    if (raw.embed.provider) config.embed.provider = raw.embed.provider;
     if (raw.embed.enabled !== undefined) config.embed.enabled = raw.embed.enabled;
-    if (raw.embed.model) config.embed.model = raw.embed.model;
+    if (raw.embed.model) config.embed.model = raw.embed.model.trim();
+    if (raw.embed.dimensions !== undefined) config.embed.dimensions = raw.embed.dimensions;
+    if (raw.embed.api_key !== undefined) config.embed.apiKey = raw.embed.api_key.trim();
   }
   if (raw.grounding) {
     if (raw.grounding.enabled !== undefined) config.grounding.enabled = raw.grounding.enabled;
@@ -179,8 +215,56 @@ export function loadConfig(home = openArcHome()): OpenArcConfig {
   }
   if (raw.ui?.compact !== undefined) config.ui.compact = raw.ui.compact;
 
-  if (process.env["OPENARC_MODEL"]) config.model.name = process.env["OPENARC_MODEL"];
-  if (process.env["OPENARC_BASE_URL"]) config.model.baseUrl = process.env["OPENARC_BASE_URL"];
+  const envProvider = process.env["OPENARC_PROVIDER"]?.trim();
+  if (envProvider) {
+    if (envProvider !== "ollama" && envProvider !== "openai" && envProvider !== "anthropic") {
+      throw new ConfigError(
+        `OPENARC_PROVIDER must be "ollama", "openai", or "anthropic".`,
+        "Unset it, or set it to a supported provider.",
+      );
+    }
+    config.model.provider = envProvider;
+  }
+
+  // Explicit base URL wins over the file, which wins over the provider default.
+  // Configs written before cloud support pin the Ollama URL; treat that value
+  // as unset when a cloud provider is selected so switching providers works.
+  const fileBaseUrlIsLegacyOllama =
+    config.model.provider !== "ollama" &&
+    fileBaseUrl?.replace(/\/+$/, "") === defaultBaseUrl("ollama");
+  config.model.baseUrl =
+    process.env["OPENARC_BASE_URL"]?.trim() ||
+    (fileBaseUrlIsLegacyOllama ? undefined : fileBaseUrl) ||
+    defaultBaseUrl(config.model.provider);
+
+  const providerEnvKey =
+    process.env["OPENARC_API_KEY"]?.trim() ||
+    (config.model.provider === "openai" ? process.env["OPENAI_API_KEY"]?.trim() : undefined) ||
+    (config.model.provider === "anthropic" ? process.env["ANTHROPIC_API_KEY"]?.trim() : undefined);
+  if (providerEnvKey) config.model.apiKey = providerEnvKey;
+
+  if (process.env["OPENARC_MODEL"]) config.model.name = process.env["OPENARC_MODEL"].trim();
+
+  if (!fileEmbedModel || !config.embed.model) {
+    config.embed.model = DEFAULT_EMBED_MODELS[config.embed.provider];
+  }
+  if (fileEmbedDimensions === undefined || config.embed.dimensions === 0) {
+    config.embed.dimensions = DEFAULT_EMBED_DIMENSIONS[config.embed.provider];
+  }
+  config.embed.baseUrl =
+    process.env["OPENARC_EMBED_BASE_URL"]?.trim() ||
+    fileEmbedBaseUrl ||
+    (config.embed.provider === "openai" ? defaultBaseUrl("openai") : "");
+
+  const embedEnvKey =
+    process.env["OPENARC_EMBED_API_KEY"]?.trim() ||
+    (config.embed.provider === "openai" ? process.env["OPENAI_API_KEY"]?.trim() : undefined) ||
+    process.env["OPENARC_API_KEY"]?.trim();
+  if (embedEnvKey) config.embed.apiKey = embedEnvKey;
+  else if (!config.embed.apiKey && config.embed.provider === "openai") {
+    config.embed.apiKey = config.model.apiKey;
+  }
+
   if (process.env["OPENARC_TELEGRAM_TOKEN"]) {
     config.telegram.token = process.env["OPENARC_TELEGRAM_TOKEN"].trim();
   }

@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { HardwareProfile, ModelSpec } from "../src/domain/entities";
-import { kvBytesPerToken, planContext } from "../src/domain/value-objects/SystemBudget";
+import {
+  kvBytesPerToken,
+  planCloudContext,
+  planContext,
+} from "../src/domain/value-objects/SystemBudget";
 
 const GB = 1024 ** 3;
 
@@ -54,5 +58,31 @@ describe("context planning", () => {
   it("never returns less than 2k", () => {
     const huge: ModelSpec = { ...QWEN3_8B, sizeBytes: 30 * GB };
     expect(planContext(M4_16, huge).numCtx).toBe(2048);
+  });
+});
+
+describe("cloud context planning", () => {
+  const CLOUD: ModelSpec = {
+    name: "gpt-test",
+    sizeBytes: 0,
+    contextLength: 128_000,
+  };
+
+  it("uses a 32k self-imposed cap instead of local RAM math", () => {
+    const plan = planCloudContext(CLOUD);
+    expect(plan.numCtx).toBe(32_768);
+    expect(plan.kvBytesPerToken).toBe(0);
+    expect(plan.weightsBytes).toBe(0);
+    expect(plan.rationale).toContain("cloud");
+  });
+
+  it("respects a smaller model window and an explicit override", () => {
+    expect(planCloudContext({ ...CLOUD, contextLength: 16_000 }).numCtx).toBe(15_360);
+    expect(planCloudContext(CLOUD, 8192).numCtx).toBe(8192);
+    expect(planCloudContext(CLOUD, 99_999).numCtx).toBe(99_999);
+  });
+
+  it("falls back to a 32k window when the provider reports none", () => {
+    expect(planCloudContext({ ...CLOUD, contextLength: 0 }).numCtx).toBe(32_768);
   });
 });

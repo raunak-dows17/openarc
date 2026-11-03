@@ -16,7 +16,7 @@ import { cosine, ftsQuery, recencyScore } from "../src/adapters/persistence/sqli
 import type { InstructionSet, Job, KnowledgeEntry, Memory, Persona } from "../src/domain/entities";
 import { TTL_SECONDS } from "../src/domain/value-objects/Freshness";
 
-const NOW = new Date("2026-11-01T12:00:00Z");
+const NOW = new Date();
 
 function memory(overrides: Partial<Memory> = {}): Memory {
   return {
@@ -82,6 +82,23 @@ describe("sqlite persistence", () => {
     expect(messages.map((message) => message.content)).toEqual(["hello", "hi there"]);
     expect(messages[0]?.role).toBe("user");
     expect(messages[1]?.createdAt.getTime()).toBeGreaterThan(messages[0]?.createdAt.getTime() ?? 0);
+  });
+
+  it("maps external channels to sessions and rotates them", async () => {
+    const sessions = new SqliteSessionStore(db);
+
+    expect(await sessions.sessionForChannel("telegram", "42")).toBeUndefined();
+
+    const first = sessions.newSessionId();
+    await sessions.setSessionForChannel("telegram", "42", first, NOW);
+    expect(await sessions.sessionForChannel("telegram", "42")).toBe(first);
+
+    const second = sessions.newSessionId();
+    await sessions.setSessionForChannel("telegram", "42", second, NOW);
+    expect(await sessions.sessionForChannel("telegram", "42")).toBe(second);
+
+    expect(await sessions.sessionForChannel("telegram", "99")).toBeUndefined();
+    expect(await sessions.sessionForChannel("discord", "42")).toBeUndefined();
   });
 
   it("persists tool calls and tool names on messages", async () => {

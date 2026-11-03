@@ -5,13 +5,13 @@ import { style } from "./style";
 export function printHelp(): void {
   console.log(
     [
-      `${style.bold("openarc")} ${style.dim(VERSION)} — local-first agent on Ollama`,
+      `${style.bold("openarc")} ${style.dim(VERSION)} — local-first AI agent · Ollama by default`,
       "",
       style.bold("usage"),
       "  openarc                        start the TUI",
       "  openarc -p \"question\"          one-shot answer (stdout, scriptable)",
       "  openarc --rate good -s <id>    rate the last turn in a session",
-      "  openarc doctor                 diagnose Ollama, RAM, search, memory",
+      "  openarc doctor                 diagnose the model, RAM, search, memory",
       "",
       style.bold("jobs"),
       "  openarc jobs                   list scheduled jobs",
@@ -29,7 +29,7 @@ export function printHelp(): void {
       "  openarc telegram               long-poll the Telegram bot (config.toml)",
       "",
       style.bold("options"),
-      "  -m, --model <name>             use a specific Ollama model",
+      "  -m, --model <name>             use a specific installed or cloud model",
       "  -s, --session <id>             continue a session",
       "      --rate <good|bad>          rate the last turn (uses -s if given)",
       "      --cron <expr>              five-field cron schedule (local time)",

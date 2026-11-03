@@ -22,7 +22,10 @@ export interface ModelMessage {
   role: Role;
   content: string;
   toolCalls?: ToolCall[];
+  /** The tool that produced a `tool` message (Ollama-style). */
   toolName?: string;
+  /** The `ToolCall` this `tool` message answers (OpenAI/Anthropic-style). */
+  toolCallId?: string;
 }
 
 /** A persisted conversation message. */

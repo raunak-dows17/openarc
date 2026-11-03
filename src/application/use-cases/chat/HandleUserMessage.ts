@@ -227,6 +227,7 @@ export class HandleUserMessage {
             role: "tool",
             content: this.formatToolResult(result),
             toolName: call.name,
+            toolCallId: call.id,
           });
         }
 

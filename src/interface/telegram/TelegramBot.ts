@@ -8,7 +8,7 @@ import type {
   ModelStat,
 } from "../../domain/entities";
 import type { AgentEvent } from "../../domain/events";
-import { toMessage } from "../../domain/errors";
+import { OpenArcError, toMessage } from "../../domain/errors";
 import type { ApprovalGateway, SessionStore } from "../../domain/ports/platform";
 import type {
   TelegramApi,
@@ -56,7 +56,7 @@ export interface TelegramRuntime {
   jobs: {
     list(): Promise<Job[]>;
   };
-  ollama: {
+  models: {
     listModels(): Promise<Array<{ name: string; sizeBytes: number }>>;
   };
   agent: {
@@ -134,6 +134,13 @@ function formatSources(citations: Citation[]): string {
 function withSources(text: string, citations: Citation[]): string {
   if (citations.length === 0) return text;
   return `${text}\n\nSources:\n${formatSources(citations)}`;
+}
+
+function describeError(error: unknown): string {
+  if (error instanceof OpenArcError) {
+    return error.hint ? `${error.message}\n${error.hint}` : error.message;
+  }
+  return toMessage(error);
 }
 
 function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
@@ -215,6 +222,7 @@ export class TelegramBot {
             this.log(`telegram update failed: ${toMessage(error)}`);
           });
         }
+        if (updates.length === 0) await abortableSleep(200, signal);
       }
     } finally {
       this.approvals.dispose();
@@ -329,7 +337,7 @@ export class TelegramBot {
           const sessionId = await this.sessionFor(chatId, true);
           this.lastSources.delete(chatId);
           this.lastContext.delete(chatId);
-          await this.reply(chatId, `New session ${sessionId.slice(0, 8)}. Context cleared.`);
+          await this.reply(chatId, `New session ${sessionId}. Context cleared.`);
           return;
         }
 
@@ -438,15 +446,17 @@ export class TelegramBot {
         }
 
         case "models": {
-          const models = await this.runtime.ollama.listModels();
+          const models = await this.runtime.models.listModels();
           await this.reply(
             chatId,
             models
               .map(
                 (model) =>
-                  `${model.name === this.runtime.modelName ? "●" : "○"} ${model.name} (${(model.sizeBytes / 1024 ** 3).toFixed(1)} GB)`,
+                  `${model.name === this.runtime.modelName ? "●" : "○"} ${model.name}${
+                    model.sizeBytes > 0 ? ` (${(model.sizeBytes / 1024 ** 3).toFixed(1)} GB)` : ""
+                  }`,
               )
-              .join("\n"),
+              .join("\n") || "no models",
           );
           return;
         }
@@ -498,7 +508,7 @@ export class TelegramBot {
           await this.reply(chatId, `unknown command /${command.command} — try /help`);
       }
     } catch (error) {
-      await this.reply(chatId, `⚠️ ${toMessage(error)}`);
+      await this.reply(chatId, `⚠️ ${describeError(error)}`);
     }
   }
 
@@ -541,7 +551,7 @@ export class TelegramBot {
         }
       }
     } catch (error) {
-      errorText = toMessage(error);
+      errorText = describeError(error);
     } finally {
       stopTyping();
       this.sessionChats.delete(sessionId);

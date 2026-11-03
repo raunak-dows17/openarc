@@ -224,5 +224,12 @@ export function parseArgs(argv: string[]): CliArgs {
     }
   }
 
+  if (args.command === "telegram" && args.detach) {
+    throw new ConfigError(
+      "`telegram` runs in the foreground.",
+      "Run it under launchd, systemd, tmux, or another process manager to keep it alive.",
+    );
+  }
+
   return args;
 }

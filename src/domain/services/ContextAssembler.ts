@@ -78,6 +78,7 @@ function toModelMessage(message: Message): ModelMessage {
     content: truncate(message.content, 2000),
     ...(message.toolCalls ? { toolCalls: message.toolCalls } : {}),
     ...(message.toolName ? { toolName: message.toolName } : {}),
+    ...(message.toolCallId ? { toolCallId: message.toolCallId } : {}),
   };
 }
 

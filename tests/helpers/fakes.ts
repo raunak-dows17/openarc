@@ -196,9 +196,14 @@ export class FakePageReader implements PageReader {
 export class FakeSessionStore implements SessionStore {
   readonly messages = new Map<string, Message[]>();
   readonly channels = new Map<string, string>();
+  private counter = 0;
+
+  constructor(private readonly uniqueIds = false) {}
 
   newSessionId(): string {
-    return "session-test";
+    if (!this.uniqueIds) return "session-test";
+    this.counter += 1;
+    return `session-test-${this.counter}`;
   }
 
   async appendMessage(sessionId: string, message: Message): Promise<void> {

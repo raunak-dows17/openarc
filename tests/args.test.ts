@@ -26,6 +26,11 @@ describe("cli arguments", () => {
     expect(parseArgs(["doctor"]).command).toBe("doctor");
     expect(parseArgs(["--help"]).command).toBe("help");
     expect(parseArgs(["--version"]).command).toBe("version");
+    expect(parseArgs(["telegram"]).command).toBe("telegram");
+    expect(parseArgs(["telegram", "--model", "qwen3:8b"])).toMatchObject({
+      command: "telegram",
+      model: "qwen3:8b",
+    });
   });
 
   it("parses daemon start, detach, status, and stop", () => {
@@ -78,6 +83,7 @@ describe("cli arguments", () => {
     expect(() => parseArgs(["job", "on"])).toThrow(/name/i);
     expect(() => parseArgs(["daemon", "bogus"])).toThrow(/daemon action/i);
     expect(() => parseArgs(["--poll", "nope"])).toThrow(/positive/i);
+    expect(() => parseArgs(["telegram", "--detach"])).toThrow(/foreground/i);
     expect(() => parseArgs(["--wat"])).toThrow(/Unknown flag/);
   });
 });

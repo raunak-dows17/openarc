@@ -47,6 +47,7 @@ export class TelegramApprovalGateway implements ApprovalGateway {
   private readonly pending = new Map<string, PendingApproval>();
   private readonly always = new Map<string, Set<string>>();
   private readonly log: (line: string) => void;
+  private disposed = false;
 
   constructor(private readonly options: TelegramApprovalOptions) {
     this.log = options.log ?? (() => {});
@@ -57,6 +58,7 @@ export class TelegramApprovalGateway implements ApprovalGateway {
   }
 
   async request(request: ApprovalRequest): Promise<ApprovalDecision> {
+    if (this.disposed) return "deny";
     if (!request.sessionId) return "deny";
     const chatId = this.options.chatForSession(request.sessionId);
     if (!chatId) {
@@ -67,7 +69,7 @@ export class TelegramApprovalGateway implements ApprovalGateway {
     const allowed = this.always.get(chatId);
     if (allowed?.has(request.call.name)) return "approve";
 
-    const id = (this.options.newId ?? (() => randomUUID().replace(/-/g, "").slice(0, 12)))();
+    const id = (this.options.newId ?? (() => randomUUID().replace(/-/g, "")))();
     const args = JSON.stringify(request.call.args, null, 2) ?? "";
     const preview = args.length > 1200 ? `${args.slice(0, 1200)}…` : args;
     const text = [
@@ -96,6 +98,20 @@ export class TelegramApprovalGateway implements ApprovalGateway {
       messageId = sent.messageId;
     } catch (error) {
       this.log(`telegram approval could not be sent: ${toMessage(error)}`);
+      return "deny";
+    }
+
+    if (this.disposed) {
+      if (messageId !== undefined) {
+        void this.options.api
+          .editMessageText(
+            chatId,
+            messageId,
+            `Approval for ${request.call.name} — Denied (shutting down).`,
+            { inlineKeyboard: [] },
+          )
+          .catch(() => {});
+      }
       return "deny";
     }
 
@@ -147,6 +163,7 @@ export class TelegramApprovalGateway implements ApprovalGateway {
 
   /** Denies everything still waiting, without touching the network. */
   dispose(): void {
+    this.disposed = true;
     for (const pending of this.pending.values()) {
       clearTimeout(pending.timer);
       pending.resolve("deny");

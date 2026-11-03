@@ -84,7 +84,7 @@ function toChat(raw: RawChat): TelegramChat {
   };
 }
 
-function toMessage(raw: RawMessage): TelegramMessage {
+function toTelegramMessage(raw: RawMessage): TelegramMessage {
   return {
     messageId: raw.message_id,
     chat: toChat(raw.chat),
@@ -97,14 +97,14 @@ function toMessage(raw: RawMessage): TelegramMessage {
 function toUpdate(raw: RawUpdate): TelegramUpdate {
   return {
     updateId: raw.update_id,
-    ...(raw.message ? { message: toMessage(raw.message) } : {}),
+    ...(raw.message ? { message: toTelegramMessage(raw.message) } : {}),
     ...(raw.callback_query
       ? {
           callbackQuery: {
             id: raw.callback_query.id,
             from: toUser(raw.callback_query.from),
             ...(raw.callback_query.message
-              ? { message: toMessage(raw.callback_query.message) }
+              ? { message: toTelegramMessage(raw.callback_query.message) }
               : {}),
             ...(raw.callback_query.data !== undefined
               ? { data: raw.callback_query.data }
@@ -188,7 +188,9 @@ export class TelegramBotApi implements TelegramApi {
         const hint =
           body.error_code === 401 || body.error_code === 404
             ? "Check the bot token from @BotFather."
-            : "Try again in a moment.";
+            : body.error_code === 409
+              ? "Another process is polling this bot, or a webhook is set. Stop the other bot or delete the webhook."
+              : "Try again in a moment.";
         throw new TelegramError(
           `Telegram ${method} failed: ${body.description ?? `HTTP ${response.status}`}.`,
           hint,
@@ -236,13 +238,14 @@ export class TelegramBotApi implements TelegramApi {
     text: string,
     options: TelegramSendOptions = {},
   ): Promise<TelegramMessage> {
+    const replyMarkup = toReplyMarkup(options);
     const raw = await this.call<RawMessage>("sendMessage", {
       chat_id: chatId,
       text,
       disable_web_page_preview: options.disablePreview ?? true,
-      ...(toReplyMarkup(options) ? { reply_markup: toReplyMarkup(options) } : {}),
+      ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
     });
-    return toMessage(raw);
+    return toTelegramMessage(raw);
   }
 
   async editMessageText(
@@ -251,12 +254,13 @@ export class TelegramBotApi implements TelegramApi {
     text: string,
     options: TelegramSendOptions = {},
   ): Promise<void> {
+    const replyMarkup = toReplyMarkup(options);
     await this.call<unknown>("editMessageText", {
       chat_id: chatId,
       message_id: messageId,
       text,
       disable_web_page_preview: options.disablePreview ?? true,
-      ...(toReplyMarkup(options) ? { reply_markup: toReplyMarkup(options) } : {}),
+      ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
     });
   }
 
