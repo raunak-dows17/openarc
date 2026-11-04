@@ -71,6 +71,7 @@ function buildDeps(options: {
     trace,
     learning,
     instructions,
+    skills: { index: async () => [] },
     approvals,
     clock,
     config,

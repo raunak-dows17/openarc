@@ -118,6 +118,7 @@ export class OllamaChatModel implements ChatModel {
             ...(message.toolName ? { tool_name: message.toolName } : {}),
           })),
           ...(tools.length > 0 ? { tools } : {}),
+          ...(request.format ? { format: request.format } : {}),
           stream: true,
           options: {
             temperature: request.temperature,

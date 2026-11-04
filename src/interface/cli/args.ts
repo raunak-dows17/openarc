@@ -2,6 +2,7 @@ import { ConfigError } from "../../domain/errors";
 
 export type JobAction = "add" | "on" | "off" | "rm" | "run" | "runs";
 export type DaemonAction = "start" | "stop" | "status";
+export type CapabilityAction = "approve" | "reject" | "on" | "off" | "rm";
 
 export interface CliArgs {
   command:
@@ -12,13 +13,19 @@ export interface CliArgs {
     | "daemon"
     | "jobs"
     | "job"
-    | "telegram";
+    | "telegram"
+    | "skills"
+    | "skill"
+    | "tools"
+    | "tool"
+    | "author";
   model?: string;
   prompt?: string;
   session?: string;
   rate?: "good" | "bad";
   jobAction?: JobAction;
   daemonAction?: DaemonAction;
+  capabilityAction?: CapabilityAction;
   name?: string;
   cron?: string;
   pollMs?: number;
@@ -27,6 +34,7 @@ export interface CliArgs {
 
 const JOB_ACTIONS: JobAction[] = ["add", "on", "off", "rm", "run", "runs"];
 const DAEMON_ACTIONS: DaemonAction[] = ["start", "stop", "status"];
+const CAPABILITY_ACTIONS: CapabilityAction[] = ["approve", "reject", "on", "off", "rm"];
 
 function isJobAction(value: string): value is JobAction {
   return (JOB_ACTIONS as string[]).includes(value);
@@ -34,6 +42,10 @@ function isJobAction(value: string): value is JobAction {
 
 function isDaemonAction(value: string): value is DaemonAction {
   return (DAEMON_ACTIONS as string[]).includes(value);
+}
+
+function isCapabilityAction(value: string): value is CapabilityAction {
+  return (CAPABILITY_ACTIONS as string[]).includes(value);
 }
 
 export function parseArgs(argv: string[]): CliArgs {
@@ -93,6 +105,36 @@ export function parseArgs(argv: string[]): CliArgs {
           index += 1;
           continue;
         }
+        if (arg === "skills") {
+          args.command = "skills";
+          commandSet = true;
+          index += 1;
+          continue;
+        }
+        if (arg === "skill") {
+          args.command = "skill";
+          commandSet = true;
+          index += 1;
+          continue;
+        }
+        if (arg === "tools") {
+          args.command = "tools";
+          commandSet = true;
+          index += 1;
+          continue;
+        }
+        if (arg === "tool") {
+          args.command = "tool";
+          commandSet = true;
+          index += 1;
+          continue;
+        }
+        if (arg === "author") {
+          args.command = "author";
+          commandSet = true;
+          index += 1;
+          continue;
+        }
         // A bare string is treated as a one-shot prompt.
         args.prompt = argv.slice(index).join(" ").trim();
         args.command = "chat";
@@ -129,6 +171,26 @@ export function parseArgs(argv: string[]): CliArgs {
           continue;
         }
         throw new ConfigError(`Unexpected argument: ${arg}.`, "Quote names that contain spaces.");
+      }
+
+      if (args.command === "skill" || args.command === "tool") {
+        if (!args.capabilityAction) {
+          if (isCapabilityAction(arg)) {
+            args.capabilityAction = arg;
+            index += 1;
+            continue;
+          }
+          throw new ConfigError(
+            `Unknown ${args.command} action: ${arg}.`,
+            "Use approve, reject, on, off, or rm.",
+          );
+        }
+        if (!args.name) {
+          args.name = arg;
+          index += 1;
+          continue;
+        }
+        throw new ConfigError(`Unexpected argument: ${arg}.`);
       }
 
       if (args.command === "chat" && !args.prompt) {
@@ -229,6 +291,18 @@ export function parseArgs(argv: string[]): CliArgs {
       "`telegram` runs in the foreground.",
       "Run it under launchd, systemd, tmux, or another process manager to keep it alive.",
     );
+  }
+
+  if (args.command === "skill" || args.command === "tool") {
+    if (!args.capabilityAction) {
+      throw new ConfigError(
+        `\`${args.command}\` needs an action.`,
+        `Use \`openarc ${args.command} approve <name>\`.`,
+      );
+    }
+    if (!args.name) {
+      throw new ConfigError(`\`${args.command} ${args.capabilityAction}\` needs a name.`);
+    }
   }
 
   return args;

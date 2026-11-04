@@ -67,9 +67,12 @@ openarc job on|off|rm|run|runs <name>
 openarc daemon [--detach] [--poll <seconds>]
 openarc daemon status|stop
 openarc telegram               answer in Telegram DMs
+openarc skills | tools         list approved and pending capabilities
+openarc skill|tool approve|reject|on|off|rm <name>
+openarc author                 draft one skill or tool now
 ```
 
-Inside the TUI: `/help`, `/model <name>`, `/models`, `/memory`, `/sources`, `/context`, `/good [note]`, `/bad [note]`, `/stats`, `/profile`, `/name <text>`, `/callme <text>`, `/personas`, `/persona`, `/instructions`, `/instruction`, `/jobs`, `/job`, `/new`, `/exit`.
+Inside the TUI: `/help`, `/model <name>`, `/models`, `/memory`, `/sources`, `/context`, `/good [note]`, `/bad [note]`, `/stats`, `/profile`, `/name <text>`, `/callme <text>`, `/personas`, `/persona`, `/instructions`, `/instruction`, `/jobs`, `/job`, `/skills`, `/skill`, `/tools`, `/tool`, `/author`, `/new`, `/exit`.
 
 Rate a turn as soon as it finishes to teach openarc. Feedback is applied once per turn, adjusts how strongly the memories and sources behind that answer are recalled, and records which model produced a good answer. A `bad` rating drops the cited sources below the trust line, so the next relevant question re-verifies them on the web instead of repeating the same claim.
 
@@ -155,6 +158,11 @@ Each chat gets its own session, persisted in SQLite, so a restart keeps the conv
 /models            installed models
 /profile           identity and persona
 /jobs              scheduled jobs
+/skills            approved and pending skills
+/skill ...         approve|reject|on|off|rm <name>
+/tools             approved and pending authored tools
+/tool ...          approve|reject|on|off|rm <name>
+/author            draft a skill or tool now
 /whoami            chat, user, and session IDs
 ```
 
@@ -204,6 +212,14 @@ approval = "dangerous"    # "dangerous" | "all" | "none"
 network = true
 shell_timeout_ms = 30000
 
+[authoring]
+# Let the daemon draft skills or declarative tools while idle.
+# Drafts land in skills/pending and tools/pending; they never activate alone.
+enabled = false
+idle_minutes = 30
+interval_hours = 24
+max_pending = 8
+
 [telegram]
 token = ""                # or OPENARC_TELEGRAM_TOKEN
 allowed_users = []        # numeric IDs or @usernames; empty = pairing mode
@@ -226,6 +242,7 @@ Environment overrides:
 | `OPENARC_EMBED_API_KEY` | Optional embedding key; falls back to the chat key |
 | `OPENARC_TELEGRAM_TOKEN` | Telegram bot token from @BotFather |
 | `OPENARC_TELEGRAM_ALLOW` | Comma-separated Telegram user IDs or @usernames |
+| `OPENARC_AUTHORING=1` | Enable idle skill/tool drafting for the daemon |
 | `OPENARC_AUTO_APPROVE=1` | Auto-approve tool calls in one-shot mode (use with care) |
 
 Data lives in `~/.openarc/`:
@@ -236,7 +253,9 @@ openarc.log     daemon and scheduler log
 openarc.pid     daemon lock, present only while the daemon runs
 workspace/      the only directory file tools can touch
 traces/         JSONL event logs per session
-skills/         reserved for self-authored skills
+skills/         approved skills (*.md) and drafts in skills/pending/
+tools/          approved authored tools (*.json) and drafts in tools/pending/
+authoring.json  timestamp of the last idle authoring pass
 instructions/   reserved for instruction sets
 ```
 
@@ -315,6 +334,8 @@ When history does not fit, the oldest complete turns are dropped and the model g
 | `shell_run` | shell | **ask** |
 | `memory_remember`, `memory_recall` | memory | auto |
 | `time_now` | read | auto |
+| `skill_read` | read | auto (approved skills only) |
+| `skill_propose`, `tool_propose` | — | auto (writes a pending draft only) |
 
 Safety rules enforced in code, not in the prompt:
 
@@ -375,6 +396,35 @@ Instruction sets are scoped and composable:
 
 The `[agent]` block in `config.toml` is the **first-run seed**. After the database exists, use the commands above; changing the TOML later does not overwrite your live identity.
 
+## Agent-authored skills and tools
+
+The agent can extend itself by writing new capabilities, but it can never activate one on its own.
+
+```bash
+openarc author                         # ask the model for one draft now
+openarc skills                         # active + pending skills
+openarc skill approve deploy-checklist
+openarc tools                          # active + pending authored tools
+openarc tool approve release_notes
+```
+
+Drafts are ordinary files you can read before approving:
+
+```
+~/.openarc/skills/<name>.md            # Markdown with YAML-ish frontmatter
+~/.openarc/skills/pending/<name>.md
+~/.openarc/tools/<name>.json           # declarative spec
+~/.openarc/tools/pending/<name>.json
+```
+
+- **Skills** are short procedures. Approved skills appear in a compact `<skills_index>` section of the system prompt; the model calls `skill_read` only when one is relevant. This keeps the prompt small instead of loading every procedure on every turn.
+- **Authored tools** are declarative. A tool can make a public HTTPS `http_get`, read a relative file with `workspace_read`, or render a text `template`. There is no shell, no code generation, and no way to escape the workspace at execution time. Permissions are derived from the spec (`network`, `read`, or none).
+- Built-in tool names are reserved and cannot be shadowed.
+- `tool_propose` and `skill_propose` let the agent draft mid-conversation. `skill_read` only returns approved, enabled skills.
+- **Idle authoring** is opt-in. With `[authoring].enabled = true`, the daemon waits for `idle_minutes` of scheduler quiet, then drafts at most one capability per `interval_hours`. It records the attempt before calling the model, so a broken model cannot create a retry loop. `max_pending` caps the review queue.
+- Approval is always explicit, whether in the TUI, CLI, or Telegram. Rejecting deletes the draft; disabling keeps the file but removes it from the index or toolbox.
+- Skills are re-read per turn, so a newly approved skill is visible immediately in every interface. Authored tools are registered in the process that approved them; other long-running processes (for example the daemon) pick up a new tool on their next start.
+
 ## Architecture
 
 Strict dependency direction: `domain ← application ← adapters ← composition`. The domain has no imports from Node, React, or SQLite.
@@ -396,12 +446,12 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the turn sequence, port con
 
 ```bash
 pnpm typecheck     # tsc --noEmit
-pnpm test          # vitest, 180 tests
+pnpm test          # vitest, 207 tests
 pnpm test:watch
 pnpm doctor
 ```
 
-The test suite covers freshness/TTL logic, the grounding gate, feedback policy, profile/persona and instruction management, cron parsing and scheduling, job execution and daemon recovery, Telegram Bot API mapping and bot routing, approval timeouts, OpenAI/Anthropic streaming and tool-call assembly, cloud configuration, CLI parsing, context budgeting, the full agent loop (with fake models and tools), tool policy, and the SQLite repositories.
+The test suite covers freshness/TTL logic, the grounding gate, feedback policy, profile/persona and instruction management, cron parsing and scheduling, job execution and daemon recovery, Telegram Bot API mapping and bot routing, approval timeouts, OpenAI/Anthropic streaming and tool-call assembly, cloud configuration, CLI parsing, context budgeting, capability file storage and approval, authored-tool execution and validation, idle authoring gates, the full agent loop (with fake models and tools), tool policy, and the SQLite repositories.
 
 ## Status and roadmap
 
@@ -418,10 +468,13 @@ Working today:
 - Always-on daemon with cron jobs, safe unattended approvals, and run history
 - Telegram DMs with per-chat sessions, inline approvals, and the same memory and feedback loop
 - Optional cloud models: OpenAI-compatible APIs and native Anthropic, defaulting back to Ollama
+- Agent-authored skills and declarative tools: drafted during idle time, reviewed as files, only active after explicit approval
 
-Not built yet:
+Possible next steps:
 
-- Agent-authored skills and tools during idle time (with approval)
+- A richer search provider behind the same `SearchProvider` port
+- `sqlite-vec` for larger memory stores
+- More declarative authored-tool kinds, still without generated-code execution
 
 ## License
 

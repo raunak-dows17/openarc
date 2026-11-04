@@ -1,5 +1,7 @@
 import type {
   AgentProfile,
+  AuthoredTool,
+  CapabilityStatus,
   FeedbackRating,
   InstructionScope,
   InstructionSet,
@@ -12,6 +14,8 @@ import type {
   Persona,
   ProfileState,
   SearchResult,
+  Skill,
+  SkillIndexEntry,
   ToolCall,
   ToolManifest,
   ToolResult,
@@ -157,4 +161,23 @@ export interface Toolbox {
   list(): ToolManifest[];
   get(name: string): Tool | undefined;
   run(call: ToolCall, context: ToolContext): Promise<ToolResult>;
+}
+
+/** Files are the source of truth so the user can inspect every draft. */
+export interface AuthoringStore {
+  listSkills(status?: CapabilityStatus): Promise<Skill[]>;
+  readSkill(name: string): Promise<Skill | undefined>;
+  saveSkill(skill: Skill): Promise<void>;
+  deleteSkill(name: string): Promise<void>;
+  listTools(status?: CapabilityStatus): Promise<AuthoredTool[]>;
+  readTool(name: string): Promise<AuthoredTool | undefined>;
+  saveTool(tool: AuthoredTool): Promise<void>;
+  deleteTool(name: string): Promise<void>;
+  lastAuthoringRun(): Promise<Date | undefined>;
+  markAuthoringRun(at: Date): Promise<void>;
+}
+
+/** The active, enabled skill index injected into the system prompt. */
+export interface SkillCatalog {
+  index(): Promise<SkillIndexEntry[]>;
 }

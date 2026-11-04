@@ -14,6 +14,7 @@ import { SqliteInstructionStore } from "../adapters/persistence/sqlite/SqliteIns
 import { SqliteJobStore } from "../adapters/persistence/sqlite/SqliteJobStore";
 import { SqliteProfileStore } from "../adapters/persistence/sqlite/SqliteProfileStore";
 import { SqliteSessionStore, SqliteTraceStore } from "../adapters/persistence/sqlite/SqliteSessionStore";
+import { FileAuthoringStore } from "../adapters/persistence/files/FileAuthoringStore";
 import {
   assertCloudReady,
   buildChatModel,
@@ -36,12 +37,17 @@ import { ManageInstructions } from "../application/use-cases/instructions/Manage
 import { ManageJobs } from "../application/use-cases/jobs/ManageJobs";
 import { RunJob } from "../application/use-cases/jobs/RunJob";
 import { Daemon, type DaemonOptions } from "../application/use-cases/jobs/Daemon";
+import { ManageCapabilities } from "../application/use-cases/capabilities/ManageCapabilities";
+import { AuthorCapability } from "../application/use-cases/capabilities/AuthorCapability";
+import { IdleAuthor } from "../application/use-cases/capabilities/IdleAuthor";
 import { profileFrom, type OpenArcConfig } from "../application/config";
 import { webTools } from "../adapters/tools/WebTools";
 import { fsTools } from "../adapters/tools/FsTools";
 import { memoryTools } from "../adapters/tools/MemoryTools";
 import { shellTool } from "../adapters/tools/ShellTool";
 import { systemTools } from "../adapters/tools/SystemTools";
+import { skillTools, proposalTools } from "../adapters/tools/SkillTools";
+import { buildAuthoredTool } from "../adapters/tools/AuthoredTools";
 import type { Embedder as EmbedderPort } from "../domain/ports/chat";
 
 const clock: Clock = { now: () => new Date() };
@@ -91,6 +97,8 @@ export interface OpenArc {
   feedback: RecordFeedback;
   profiles: ManageProfile;
   instructions: ManageInstructions;
+  authoring: ManageCapabilities;
+  author: AuthorCapability;
   jobs: ManageJobs;
   jobStore: SqliteJobStore;
   runJob: RunJob;
@@ -102,6 +110,8 @@ export interface OpenArc {
   reader: HttpPageReader;
   setModel(name: string): Promise<void>;
   setApprovals(gateway: ApprovalGateway): void;
+  /** Re-reads approved tools and swaps them into the live toolbox. */
+  refreshAuthoredTools(): Promise<void>;
   close(): void;
 }
 
@@ -122,6 +132,7 @@ export async function createContainer(options: ContainerOptions = {}): Promise<O
   const profileStore = new SqliteProfileStore(db);
   const instructionStore = new SqliteInstructionStore(db);
   const jobStore = new SqliteJobStore(db);
+  const authoringStore = new FileAuthoringStore(config.paths);
   const seededProfile = await profileStore.ensure(profileFrom(config), clock.now());
 
   const model = buildChatModel(config);
@@ -146,6 +157,11 @@ export async function createContainer(options: ContainerOptions = {}): Promise<O
   const reader = new HttpPageReader();
   const workspace = new LocalWorkspace(config.paths.workspace);
   const shell = new LocalShellRunner();
+  const capabilities = new ManageCapabilities({
+    store: authoringStore,
+    clock,
+    maxPending: config.authoring.maxPending,
+  });
 
   const toolbox = new InMemoryToolbox();
   for (const tool of [
@@ -158,9 +174,23 @@ export async function createContainer(options: ContainerOptions = {}): Promise<O
       workspaceRoot: config.paths.workspace,
       defaultTimeoutMs: config.tools.shellTimeoutMs,
     }),
+    ...skillTools(capabilities),
+    ...proposalTools(capabilities),
   ]) {
     toolbox.register(tool);
   }
+
+  const authoredNames = new Set<string>();
+  const refreshAuthoredTools = async (): Promise<void> => {
+    for (const name of authoredNames) toolbox.unregister(name);
+    authoredNames.clear();
+    for (const tool of await capabilities.activeTools()) {
+      if (toolbox.has(tool.name)) continue;
+      toolbox.register(buildAuthoredTool(tool));
+      authoredNames.add(tool.name);
+    }
+  };
+  await refreshAuthoredTools();
 
   const policy = new ToolPolicy({
     mode: config.tools.approval,
@@ -182,6 +212,7 @@ export async function createContainer(options: ContainerOptions = {}): Promise<O
     trace: storage,
     learning,
     instructions: instructionStore,
+    skills: capabilities,
     approvals: denyAll,
     clock,
     config,
@@ -208,6 +239,16 @@ export async function createContainer(options: ContainerOptions = {}): Promise<O
   const instructions = new ManageInstructions({ instructions: instructionStore, clock });
   const jobs = new ManageJobs({ jobs: jobStore, clock });
   const runJob = new RunJob({ jobs: jobStore, agent, sessions, clock });
+  const author = new AuthorCapability({
+    chatModel: model,
+    getModel: () => ({ name: deps.modelName, numCtx: deps.numCtx }),
+    temperature: config.model.temperature,
+    keepAlive: config.model.keepAlive,
+    capabilities,
+    memory,
+    clock,
+    maxPending: config.authoring.maxPending,
+  });
 
   const container: OpenArc = {
     config,
@@ -236,18 +277,34 @@ export async function createContainer(options: ContainerOptions = {}): Promise<O
     feedback,
     profiles,
     instructions,
+    authoring: capabilities,
+    author,
     jobs,
     jobStore,
     runJob,
-    createDaemon: (options: DaemonOptions = {}) =>
-      new Daemon({
+    createDaemon: (options: DaemonOptions = {}) => {
+      const log = options.log ?? ((line: string) => console.log(line));
+      const idle = new IdleAuthor({
+        author,
+        store: authoringStore,
+        clock,
+        options: {
+          enabled: config.authoring.enabled,
+          idleMinutes: config.authoring.idleMinutes,
+          intervalHours: config.authoring.intervalHours,
+        },
+        log,
+      });
+      return new Daemon({
         jobs: jobStore,
         runner: runJob,
         clock,
         pollMs: options.pollMs ?? DEFAULT_POLL_MS,
-        log: options.log ?? ((line: string) => console.log(line)),
+        log,
         sleep: options.sleep ?? abortableSleep,
-      }),
+        idle,
+      });
+    },
     models: model,
     toolbox,
     agent,
@@ -272,6 +329,7 @@ export async function createContainer(options: ContainerOptions = {}): Promise<O
     setApprovals: (gateway: ApprovalGateway) => {
       deps.approvals = gateway;
     },
+    refreshAuthoredTools,
     close: () => {
       db.close();
     },

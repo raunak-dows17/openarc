@@ -232,6 +232,9 @@ export function App({ container, sessionId: initialSession }: Props) {
             "/instruction   add|on|off|rm <ref>",
             "/jobs          list scheduled jobs  /job add <name> :: <cron> :: <prompt>",
             "/job on|off|rm|run|runs <name>",
+            "/skills        skills + drafts     /skill approve|reject|on|off|rm <name>",
+            "/tools         authored tools      /tool approve|reject|on|off|rm <name>",
+            "/author        draft a skill or tool now",
           ].join("\n"),
         );
         return;
@@ -597,6 +600,124 @@ export function App({ container, sessionId: initialSession }: Props) {
           push("meta", "usage: /job add <name> :: <cron> :: <prompt> · on|off|rm|run|runs <name>");
         } catch (error) {
           push("error", error instanceof Error ? error.message : String(error));
+        }
+        return;
+      }
+      case "/skills": {
+        try {
+          const skills = await container.authoring.listSkills();
+          push(
+            "meta",
+            skills.length === 0
+              ? "no skills yet — /author drafts one, or ask me to use skill_propose"
+              : skills
+                  .map(
+                    (skill) =>
+                      `${skill.status === "pending" ? "pending" : skill.enabled ? "on " : "off"} ${skill.name} · ${skill.description}`,
+                  )
+                  .join("\n"),
+          );
+        } catch (error) {
+          push("error", error instanceof Error ? error.message : String(error));
+        }
+        return;
+      }
+      case "/skill": {
+        const [verb, ...tail] = argument.split(/\s+/);
+        const name = tail.join(" ").trim();
+        if (!verb || !name) {
+          push("meta", "usage: /skill approve|reject|on|off|rm <name>");
+          return;
+        }
+        try {
+          if (verb === "approve") {
+            const skill = await container.authoring.approveSkill(name);
+            push("meta", `approved skill “${skill.name}” — load it with skill_read`);
+          } else if (verb === "reject") {
+            const skill = await container.authoring.rejectSkill(name);
+            push("meta", `rejected skill “${skill.name}”`);
+          } else if (verb === "on" || verb === "off") {
+            const skill = await container.authoring.setSkillEnabled(name, verb === "on");
+            push("meta", `${verb === "on" ? "enabled" : "disabled"} skill “${skill.name}”`);
+          } else if (verb === "rm" || verb === "remove") {
+            const skill = await container.authoring.removeSkill(name);
+            push("meta", `removed skill “${skill.name}”`);
+          } else {
+            push("meta", "usage: /skill approve|reject|on|off|rm <name>");
+          }
+        } catch (error) {
+          push("error", error instanceof Error ? error.message : String(error));
+        }
+        return;
+      }
+      case "/tools": {
+        try {
+          const tools = await container.authoring.listTools();
+          push(
+            "meta",
+            tools.length === 0
+              ? "no authored tools yet — /author drafts one, or ask me to use tool_propose"
+              : tools
+                  .map(
+                    (tool) =>
+                      `${tool.status === "pending" ? "pending" : tool.enabled ? "on " : "off"} ${tool.name} · ${tool.spec.kind} · ${tool.description}`,
+                  )
+                  .join("\n"),
+          );
+        } catch (error) {
+          push("error", error instanceof Error ? error.message : String(error));
+        }
+        return;
+      }
+      case "/tool": {
+        const [verb, ...tail] = argument.split(/\s+/);
+        const name = tail.join(" ").trim();
+        if (!verb || !name) {
+          push("meta", "usage: /tool approve|reject|on|off|rm <name>");
+          return;
+        }
+        try {
+          if (verb === "approve") {
+            const tool = await container.authoring.approveTool(name);
+            await container.refreshAuthoredTools();
+            push("meta", `approved tool “${tool.name}” — it is callable now`);
+          } else if (verb === "reject") {
+            const tool = await container.authoring.rejectTool(name);
+            push("meta", `rejected tool “${tool.name}”`);
+          } else if (verb === "on" || verb === "off") {
+            const tool = await container.authoring.setToolEnabled(name, verb === "on");
+            await container.refreshAuthoredTools();
+            push("meta", `${verb === "on" ? "enabled" : "disabled"} tool “${tool.name}”`);
+          } else if (verb === "rm" || verb === "remove") {
+            const tool = await container.authoring.removeTool(name);
+            await container.refreshAuthoredTools();
+            push("meta", `removed tool “${tool.name}”`);
+          } else {
+            push("meta", "usage: /tool approve|reject|on|off|rm <name>");
+          }
+        } catch (error) {
+          push("error", error instanceof Error ? error.message : String(error));
+        }
+        return;
+      }
+      case "/author": {
+        setBusy(true);
+        setStatus("drafting a skill or tool…");
+        try {
+          const outcome = await container.author.propose();
+          if (outcome.kind === "skipped") {
+            push("meta", `no draft: ${outcome.reason}`);
+          } else {
+            push(
+              "meta",
+              `drafted ${outcome.kind} “${outcome.name}” — approve with /${outcome.kind} approve ${outcome.name}`,
+            );
+          }
+        } catch (error) {
+          push("error", error instanceof Error ? error.message : String(error));
+        } finally {
+          setBusy(false);
+          setStatus("");
         }
         return;
       }

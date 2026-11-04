@@ -76,6 +76,28 @@ describe("cli arguments", () => {
     });
   });
 
+  it("parses capability commands", () => {
+    expect(parseArgs(["skills"])).toMatchObject({ command: "skills" });
+    expect(parseArgs(["tools"])).toMatchObject({ command: "tools" });
+    expect(parseArgs(["author"])).toMatchObject({ command: "author" });
+    expect(parseArgs(["skill", "approve", "deploy-checklist"])).toMatchObject({
+      command: "skill",
+      capabilityAction: "approve",
+      name: "deploy-checklist",
+    });
+    expect(parseArgs(["tool", "off", "release_notes"])).toMatchObject({
+      command: "tool",
+      capabilityAction: "off",
+      name: "release_notes",
+    });
+  });
+
+  it("validates capability syntax", () => {
+    expect(() => parseArgs(["skill"])).toThrow(/action/i);
+    expect(() => parseArgs(["skill", "approve"])).toThrow(/name/i);
+    expect(() => parseArgs(["tool", "bogus", "x"])).toThrow(/tool action/i);
+  });
+
   it("validates job and daemon syntax", () => {
     expect(() => parseArgs(["job"])).toThrow(ConfigError);
     expect(() => parseArgs(["job", "add", "Morning"])).toThrow(/schedule/i);

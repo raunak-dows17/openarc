@@ -1,6 +1,7 @@
 import { defaultConfig, type OpenArcConfig } from "../../src/application/config";
 import type {
   AgentProfile,
+  AuthoredTool,
   Citation,
   ContextReport,
   FeedbackRating,
@@ -8,6 +9,7 @@ import type {
   MemoryKind,
   ModelStat,
   Persona,
+  Skill,
   TurnRecord,
 } from "../../src/domain/entities";
 import type { AgentEvent } from "../../src/domain/events";
@@ -23,6 +25,7 @@ import type {
 } from "../../src/domain/ports/telegram";
 import type { FeedbackOutcome } from "../../src/application/use-cases/learning/RecordFeedback";
 import type { ProfileOverview } from "../../src/application/use-cases/profile/ManageProfile";
+import type { AuthoringOutcome } from "../../src/application/use-cases/capabilities/AuthorCapability";
 import type { TelegramRuntime } from "../../src/interface/telegram/TelegramBot";
 import { FakeSessionStore } from "./fakes";
 
@@ -263,6 +266,37 @@ export class FakeTelegramRuntime implements TelegramRuntime {
       { name: "small-model", sizeBytes: 1 * 1024 ** 3 },
     ],
   };
+  readonly skills: Skill[] = [];
+  readonly authoredTools: AuthoredTool[] = [];
+  readonly refreshedTools: number[] = [];
+  authorOutcome: AuthoringOutcome = { kind: "skipped", reason: "nothing to learn yet" };
+  authoring = {
+    listSkills: async (): Promise<Skill[]> => [...this.skills],
+    listTools: async (): Promise<AuthoredTool[]> => [...this.authoredTools],
+    approveSkill: async (name: string): Promise<Skill> => this.changeSkill(name, (skill) => {
+      skill.status = "active";
+      skill.enabled = true;
+    }),
+    rejectSkill: async (name: string): Promise<Skill> => this.dropSkill(name),
+    setSkillEnabled: async (name: string, enabled: boolean): Promise<Skill> =>
+      this.changeSkill(name, (skill) => {
+        skill.enabled = enabled;
+      }),
+    removeSkill: async (name: string): Promise<Skill> => this.dropSkill(name),
+    approveTool: async (name: string): Promise<AuthoredTool> => this.changeTool(name, (tool) => {
+      tool.status = "active";
+      tool.enabled = true;
+    }),
+    rejectTool: async (name: string): Promise<AuthoredTool> => this.dropTool(name),
+    setToolEnabled: async (name: string, enabled: boolean): Promise<AuthoredTool> =>
+      this.changeTool(name, (tool) => {
+        tool.enabled = enabled;
+      }),
+    removeTool: async (name: string): Promise<AuthoredTool> => this.dropTool(name),
+  };
+  author = {
+    propose: async (): Promise<AuthoringOutcome> => this.authorOutcome,
+  };
   agent = {
     execute: (input: {
       text: string;
@@ -291,6 +325,36 @@ export class FakeTelegramRuntime implements TelegramRuntime {
 
   setApprovals(gateway: ApprovalGateway): void {
     this.approvalGateways.push(gateway);
+  }
+
+  async refreshAuthoredTools(): Promise<void> {
+    this.refreshedTools.push(this.authoredTools.length);
+  }
+
+  private changeSkill(name: string, edit: (skill: Skill) => void): Skill {
+    const skill = this.skills.find((entry) => entry.name === name);
+    if (!skill) throw new Error(`no skill ${name}`);
+    edit(skill);
+    return skill;
+  }
+
+  private dropSkill(name: string): Skill {
+    const index = this.skills.findIndex((entry) => entry.name === name);
+    if (index < 0) throw new Error(`no skill ${name}`);
+    return this.skills.splice(index, 1)[0] as Skill;
+  }
+
+  private changeTool(name: string, edit: (tool: AuthoredTool) => void): AuthoredTool {
+    const tool = this.authoredTools.find((entry) => entry.name === name);
+    if (!tool) throw new Error(`no tool ${name}`);
+    edit(tool);
+    return tool;
+  }
+
+  private dropTool(name: string): AuthoredTool {
+    const index = this.authoredTools.findIndex((entry) => entry.name === name);
+    if (index < 0) throw new Error(`no tool ${name}`);
+    return this.authoredTools.splice(index, 1)[0] as AuthoredTool;
   }
 
   private async *executeTurn(input: {

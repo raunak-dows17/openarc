@@ -29,8 +29,9 @@ function assertPublicUrl(raw: string): URL {
   const privateHost =
     host === "localhost" ||
     host.endsWith(".local") ||
-    host === "::1" ||
-    host === "[::1]" ||
+    host.endsWith(".localhost") ||
+    host.endsWith(".internal") ||
+    host.startsWith("[") ||
     /^(127\.|10\.|0\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host);
   if (privateHost) {
     throw new ProviderError("Refusing to fetch a private or loopback address.");

@@ -25,6 +25,10 @@ export class InMemoryToolbox implements Toolbox {
     return this.tools.has(name);
   }
 
+  unregister(name: string): boolean {
+    return this.tools.delete(name);
+  }
+
   async run(call: ToolCall, context: ToolContext): Promise<ToolResult> {
     const tool = this.get(call.name);
     if (!tool) {

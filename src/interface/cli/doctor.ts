@@ -10,6 +10,7 @@ import { SqliteInstructionStore } from "../../adapters/persistence/sqlite/Sqlite
 import { SqliteJobStore } from "../../adapters/persistence/sqlite/SqliteJobStore";
 import { SqliteProfileStore } from "../../adapters/persistence/sqlite/SqliteProfileStore";
 import { SqliteMemoryStore } from "../../adapters/persistence/sqlite/SqliteMemoryStore";
+import { FileAuthoringStore } from "../../adapters/persistence/files/FileAuthoringStore";
 import { DuckDuckGoSearch } from "../../adapters/search/DuckDuckGoSearch";
 import { toMessage } from "../../domain/errors";
 import { VERSION } from "../../version";
@@ -146,6 +147,9 @@ export async function runDoctor(options: { model?: string } = {}): Promise<numbe
     const personas = await profileStore.listPersonas();
     const rules = await instructionStore.list();
     const jobs = await jobStore.list();
+    const authoringStore = new FileAuthoringStore(config.paths);
+    const skills = await authoringStore.listSkills();
+    const authoredTools = await authoringStore.listTools();
     db.close();
     const size = statSync(config.paths.db).size;
     const activePersona = personas.find((persona) => persona.id === state.activePersonaId);
@@ -155,6 +159,22 @@ export async function runDoctor(options: { model?: string } = {}): Promise<numbe
     lines.push(row("personas", `${personas.length} · ${personas.map((persona) => persona.name).join(", ")}`));
     lines.push(row("instructions", `${rules.length} · ${rules.filter((rule) => rule.enabled).length} on`));
     lines.push(row("jobs", `${jobs.length} · ${jobs.filter((job) => job.enabled).length} active`));
+    const pendingSkills = skills.filter((skill) => skill.status === "pending").length;
+    const pendingTools = authoredTools.filter((tool) => tool.status === "pending").length;
+    lines.push(
+      row(
+        "skills",
+        `${skills.filter((skill) => skill.status === "active").length} active · ${pendingSkills} pending` +
+          (pendingSkills > 0 ? style.dim(" · approve with `openarc skill approve <name>`") : ""),
+      ),
+    );
+    lines.push(
+      row(
+        "authored tools",
+        `${authoredTools.filter((tool) => tool.status === "active").length} active · ${pendingTools} pending` +
+          (pendingTools > 0 ? style.dim(" · approve with `openarc tool approve <name>`") : ""),
+      ),
+    );
     lines.push(row("feedback", `${feedback.good} good · ${feedback.bad} bad · ${feedback.unrated} unrated`));
     if (models[0]) {
       lines.push(
@@ -182,6 +202,16 @@ export async function runDoctor(options: { model?: string } = {}): Promise<numbe
   lines.push(row("approvals", config.tools.approval));
 
   lines.push(heading("interfaces"));
+  lines.push(
+    row(
+      "authoring",
+      config.authoring.enabled
+        ? style.green(
+            `on · idle ${config.authoring.idleMinutes}m · every ${config.authoring.intervalHours}h`,
+          )
+        : style.dim("off — set [authoring].enabled = true"),
+    ),
+  );
   const telegram = config.telegram;
   lines.push(
     row(

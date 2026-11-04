@@ -203,6 +203,58 @@ export interface SkillIndexEntry {
   enabled: boolean;
 }
 
+/** Drafts stay in `pending/` until the user explicitly approves them. */
+export type CapabilityStatus = "pending" | "active";
+export type CapabilitySource = "agent" | "user";
+
+/** A reusable procedure the agent can load on demand with `skill_read`. */
+export interface Skill {
+  id: string;
+  name: string;
+  description: string;
+  content: string;
+  enabled: boolean;
+  status: CapabilityStatus;
+  source: CapabilitySource;
+  createdAt: Date;
+  updatedAt: Date;
+  approvedAt?: Date;
+}
+
+/**
+ * Authored tools are declarative on purpose. They can read the workspace, make
+ * a public GET request, or render text, but they never execute generated code.
+ */
+export type AuthoredToolKind = "http_get" | "workspace_read" | "template";
+
+export interface AuthoredToolSpec {
+  kind: AuthoredToolKind;
+  /** `http_get`: https URL with optional {{param}} placeholders. */
+  url?: string;
+  /** `workspace_read`: path relative to the workspace. */
+  path?: string;
+  /** `template`: text with optional {{param}} placeholders. */
+  template?: string;
+  /** Maximum characters returned to the model. */
+  maxChars?: number;
+}
+
+export interface AuthoredTool {
+  id: string;
+  name: string;
+  title: string;
+  description: string;
+  parameters: Record<string, unknown>;
+  spec: AuthoredToolSpec;
+  permissions: Permission[];
+  enabled: boolean;
+  status: CapabilityStatus;
+  source: CapabilitySource;
+  createdAt: Date;
+  updatedAt: Date;
+  approvedAt?: Date;
+}
+
 export type Permission = "read" | "write" | "network" | "shell" | "memory" | "dangerous";
 
 export interface ToolManifest {

@@ -3,6 +3,7 @@ import { toMessage } from "../../../domain/errors";
 import type { Clock, JobStore } from "../../../domain/ports/platform";
 import { nextCronRun, parseCron } from "../../../domain/services/Cron";
 import type { RunJob } from "./RunJob";
+import type { IdleAuthor } from "../capabilities/IdleAuthor";
 
 export interface DaemonDeps {
   jobs: JobStore;
@@ -12,6 +13,8 @@ export interface DaemonDeps {
   log: (line: string) => void;
   /** Resolves after `ms`, or sooner when the daemon is asked to stop. */
   sleep: (ms: number, signal?: AbortSignal) => Promise<void>;
+  /** Optional opportunistic authoring while the scheduler is quiet. */
+  idle?: Pick<IdleAuthor, "maybeRun">;
 }
 
 export interface DaemonOptions {
@@ -40,12 +43,22 @@ export class Daemon {
       `scheduler ready · ${active} active job(s) · polling every ${Math.round(this.deps.pollMs / 1000)}s`,
     );
 
+    let lastActivity = this.deps.clock.now();
+
     while (!signal.aborted) {
+      let ranJobs = false;
       try {
-        await this.tick(this.deps.clock.now());
+        const runs = await this.tick(this.deps.clock.now());
+        ranJobs = runs.length > 0;
+        if (ranJobs) lastActivity = this.deps.clock.now();
       } catch (error) {
         this.deps.log(`scheduler error: ${toMessage(error)}`);
       }
+
+      if (!ranJobs && this.deps.idle && !signal.aborted) {
+        await this.deps.idle.maybeRun(this.deps.clock.now(), lastActivity, signal);
+      }
+
       if (signal.aborted) break;
       await this.deps.sleep(this.deps.pollMs, signal);
     }

@@ -15,6 +15,12 @@ import {
   runJobCommand,
   stopDaemon,
 } from "./interface/cli/daemon";
+import {
+  listSkills,
+  listTools,
+  runAuthor,
+  runCapabilityCommand,
+} from "./interface/cli/capabilities";
 import { ConfigError } from "./domain/errors";
 
 async function main(): Promise<void> {
@@ -67,6 +73,38 @@ async function main(): Promise<void> {
       await listJobs(jobsContainer);
     } finally {
       jobsContainer.close();
+    }
+    return;
+  }
+
+  if (
+    args.command === "skills" ||
+    args.command === "tools" ||
+    args.command === "skill" ||
+    args.command === "tool" ||
+    args.command === "author"
+  ) {
+    const capabilityContainer = await createContainer({
+      ...(args.model ? { model: args.model } : {}),
+    });
+    try {
+      if (args.command === "skills") await listSkills(capabilityContainer);
+      else if (args.command === "tools") await listTools(capabilityContainer);
+      else if (args.command === "author") {
+        process.exitCode = await runAuthor(capabilityContainer);
+      } else if (args.command === "skill" || args.command === "tool") {
+        if (!args.capabilityAction || !args.name) {
+          throw new ConfigError(`\`${args.command}\` needs an action and a name.`);
+        }
+        process.exitCode = await runCapabilityCommand(
+          capabilityContainer,
+          args.command,
+          args.capabilityAction,
+          args.name,
+        );
+      }
+    } finally {
+      capabilityContainer.close();
     }
     return;
   }

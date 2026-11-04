@@ -78,11 +78,14 @@ Pure logic and contracts.
 | `persistence/sqlite/SqliteInstructionStore` | Scoped instruction CRUD with per-session filtering |
 | `persistence/sqlite/SqliteJobStore` | Jobs, due lookup, run history, interrupted-run recovery |
 | `persistence/sqlite/SqliteSessionStore` | Messages, channel→session mappings, JSONL/DB trace sink |
+| `persistence/files/FileAuthoringStore` | Pending/active skill and tool files, atomic promotion, authoring state |
 | `search/DuckDuckGoSearch` | Keyless HTML search with rate-limit detection |
 | `search/WikipediaSearch` / `GoogleNewsSearch` | Secondary free providers |
 | `search/FallbackSearch` | Ordered merge with per-provider failure isolation |
 | `reader/HttpPageReader` | Readability + Turndown, SSRF guard, size/time limits |
 | `tools/*` | `defineTool` zod → JSON Schema contracts and the built-in tool set |
+| `tools/AuthoredTools` | Declarative `http_get` / `workspace_read` / `template` runtime |
+| `tools/SkillTools` | `skill_read`, `skill_propose`, and `tool_propose` |
 | `execution/LocalWorkspace` | Sandboxed file operations (glob, grep, read, write, edit) |
 | `execution/LocalShellRunner` | `spawn` with scrubbed env, timeout, and kill escalation |
 | `config/TomlConfig` | TOML + zod validation, first-run file creation |
@@ -143,7 +146,7 @@ InstructionStore.listForSession(sessionId) ──► instructions (enabled, prio
    │
    ▼
 ContextAssembler.assemble
-   system = identity + rules + instructions + skills + <memory> + <evidence>
+   system = identity + rules + instructions + skills index + <memory> + <evidence>
    history = newest complete turns that fit
    user = current text
    │
@@ -353,6 +356,31 @@ Notes:
 6. **Time and size boxes.** Every tool has `timeoutMs` and `maxOutputChars`; HTTP calls have their own abort timeouts; oversized files are refused with advice to use `grep`/`head`.
 7. **Unattended means unattended.** The daemon and `openarc job run` force deny-all approvals, and TUI `/job run` temporarily does the same. A scheduled job cannot write files or shell out.
 8. **Remote chat is still local.** The Telegram bot accepts only allowlisted DMs. Tools, memory, model, and database remain on the machine; no message content is sent anywhere except Telegram itself and the same web tools the CLI uses. Approval callbacks are bound to the originating chat and expire into deny.
+9. **Authored capabilities are inert until approved.** Drafts live in `skills/pending` and `tools/pending` and are never read by the live index or toolbox. Approval is an explicit manager action that moves the file and sets `status: active`. Authored tools are declarative only: `http_get` re-checks HTTPS, credentials, and private/loopback hosts at execution time; `workspace_read` re-resolves the final path against the workspace; `template` only substitutes arguments. Generated code is never evaluated. Authored names cannot shadow built-ins.
+
+---
+
+## Capability authoring
+
+P9 adds a small, inspectable self-extension loop on top of the existing turn pipeline:
+
+```
+AuthorCapability.propose
+  ├─ pending count >= max_pending ──────────────► skip
+  ├─ model returns {"skip": "..."} ─────────────► skip, nothing saved
+  ├─ {"skill": {...}} ─► ManageCapabilities.proposeSkill ─► skills/pending/<name>.md
+  └─ {"tool":  {...}} ─► ManageCapabilities.proposeTool  ─► tools/pending/<name>.json
+                                                                   │
+                                             explicit approve ─────┤
+                                                                   ▼
+                                                        active skill/tool
+```
+
+- `IdleAuthor` runs only after the scheduler has been quiet for `idle_minutes`, at most once per `interval_hours`. It writes `authoring.json` **before** the model call, so crashes cannot spin.
+- The active skill index is loaded per turn (`SkillCatalog.index()`), which makes approval visible immediately without restarting a session.
+- `refreshAuthoredTools()` re-reads approved tools and swaps them into the in-memory `Toolbox`; removing or disabling a tool unregisters it.
+- Authored tool arguments are validated against a small JSON-Schema subset (`type`, `enum`, `required`, `maxLength`, `additionalProperties`), independent of the model.
+- The authoring request asks Ollama for `format: "json"`, so the proposal is syntactically valid even on small models. A proposal that merely repeats the example placeholders is discarded instead of being saved.
 
 ---
 
@@ -364,7 +392,10 @@ Notes:
 - **New interface:** consume `HandleUserMessage.execute()`; it is an `AsyncGenerator<AgentEvent>`. `interface/telegram/TelegramBot.ts` shows the long-poll/queue pattern and `interface/cli/daemon.ts` shows the unattended pattern. Call `RecordFeedback.execute()` with the session or turn ID to expose ratings on any surface.
 - **New schedule or trigger:** `JobStore` is the port and `Daemon` is the loop. A webhook or file watcher can reuse `RunJob` without touching the agent.
 - **New feedback policy:** change the deltas in `domain/services/LearningPolicy.ts`; trust, clamping, and the grounding gate follow automatically.
-- **Instructions and skills:** instruction sets are live; skills are still a prompt section plus a future `skill.read` tool. Add a scope or loader by extending `InstructionStore` and `ContextAssembler`.
+- **Instructions:** add a scope or loader by extending `InstructionStore` and `ContextAssembler`.
+- **New authored-tool kind:** extend `AuthoredToolKind`, validate it in `ManageCapabilities.normaliseSpec`, and execute it in `AuthoredTools.ts`. Keep the kind declarative; never add an `eval` or shell kind.
+- **New capability storage:** implement `AuthoringStore`. The file-backed adapter is one choice; a Git-backed or encrypted store can plug in without changing the managers.
+- **New authoring trigger:** `IdleAuthor.maybeRun(now, lastActivity)` is independent of the daemon loop. A CLI command, webhook, or file watcher can call it or call `AuthorCapability.propose()` directly.
 - **Alternative vector index:** swap `SqliteMemoryStore.searchByVector` for `sqlite-vec` without touching the port.
 
 ---

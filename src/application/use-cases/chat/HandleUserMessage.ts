@@ -25,6 +25,7 @@ import type {
   PageReader,
   SearchProvider,
   SessionStore,
+  SkillCatalog,
   Toolbox,
   TraceStore,
 } from "../../../domain/ports/platform";
@@ -54,6 +55,7 @@ export interface AgentDeps {
   trace: TraceStore;
   learning: LearningStore;
   instructions: InstructionStore;
+  skills: SkillCatalog;
   approvals: ApprovalGateway;
   clock: Clock;
   config: OpenArcConfig;
@@ -173,11 +175,12 @@ export class HandleUserMessage {
       });
 
       const instructions = await this.loadInstructions(input.sessionId);
+      const skills = await this.deps.skills.index().catch(() => []);
       const budget = new TokenBudget(this.deps.numCtx);
       const assembled = this.deps.assembler.assemble({
         profile: this.deps.profile,
         instructions,
-        skills: [],
+        skills,
         memories,
         evidence: research.evidence,
         history: priorHistory,

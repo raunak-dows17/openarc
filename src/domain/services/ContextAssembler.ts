@@ -136,7 +136,7 @@ export class ContextAssembler {
     }
 
     if (input.skills.length > 0) {
-      const lines = ["<skills_index>", "Load a skill with the skill.read tool when it matches the task."];
+      const lines = ["<skills_index>", "Load a skill with the skill_read tool when it matches the task."];
       for (const skill of input.skills.filter((entry) => entry.enabled)) {
         lines.push(`- ${skill.name}: ${truncate(skill.description, 160)}`);
       }

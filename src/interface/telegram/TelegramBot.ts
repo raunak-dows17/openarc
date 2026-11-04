@@ -1,11 +1,13 @@
 import type {
   AgentProfile,
+  AuthoredTool,
   Citation,
   ContextReport,
   FeedbackRating,
   Job,
   MemoryKind,
   ModelStat,
+  Skill,
 } from "../../domain/entities";
 import type { AgentEvent } from "../../domain/events";
 import { OpenArcError, toMessage } from "../../domain/errors";
@@ -20,6 +22,7 @@ import type {
 import type { OpenArcConfig } from "../../application/config";
 import type { FeedbackOutcome } from "../../application/use-cases/learning/RecordFeedback";
 import type { ProfileOverview } from "../../application/use-cases/profile/ManageProfile";
+import type { AuthoringOutcome } from "../../application/use-cases/capabilities/AuthorCapability";
 import { describeUser, isUserAllowed } from "./allowlist";
 import { TelegramApprovalGateway } from "./TelegramApprovals";
 
@@ -59,6 +62,21 @@ export interface TelegramRuntime {
   models: {
     listModels(): Promise<Array<{ name: string; sizeBytes: number }>>;
   };
+  authoring: {
+    listSkills(): Promise<Skill[]>;
+    listTools(): Promise<AuthoredTool[]>;
+    approveSkill(name: string): Promise<Skill>;
+    rejectSkill(name: string): Promise<Skill>;
+    setSkillEnabled(name: string, enabled: boolean): Promise<Skill>;
+    removeSkill(name: string): Promise<Skill>;
+    approveTool(name: string): Promise<AuthoredTool>;
+    rejectTool(name: string): Promise<AuthoredTool>;
+    setToolEnabled(name: string, enabled: boolean): Promise<AuthoredTool>;
+    removeTool(name: string): Promise<AuthoredTool>;
+  };
+  author: {
+    propose(signal?: AbortSignal): Promise<AuthoringOutcome>;
+  };
   agent: {
     execute(input: {
       text: string;
@@ -68,6 +86,7 @@ export interface TelegramRuntime {
   };
   setModel(name: string): Promise<void>;
   setApprovals(gateway: ApprovalGateway): void;
+  refreshAuthoredTools(): Promise<void>;
 }
 
 export interface TelegramBotOptions {
@@ -504,6 +523,106 @@ export class TelegramBot {
           return;
         }
 
+        case "skills": {
+          const skills = await this.runtime.authoring.listSkills();
+          await this.reply(
+            chatId,
+            skills.length === 0
+              ? "no skills yet — send /author to draft one, or ask me to use skill_propose"
+              : skills
+                  .map(
+                    (skill) =>
+                      `${skill.status === "pending" ? "pending" : skill.enabled ? "on " : "off"} ${skill.name} · ${skill.description}${
+                        skill.status === "pending" ? `\n  approve: /skill approve ${skill.name}` : ""
+                      }`,
+                  )
+                  .join("\n"),
+          );
+          return;
+        }
+
+        case "skill": {
+          const [verb, ...tail] = command.arg.split(/\s+/);
+          const name = tail.join(" ").trim();
+          if (!verb || !name) {
+            await this.reply(chatId, "usage: /skill approve|reject|on|off|rm <name>");
+            return;
+          }
+          if (verb === "approve") {
+            const skill = await this.runtime.authoring.approveSkill(name);
+            await this.reply(chatId, `approved skill “${skill.name}”`);
+          } else if (verb === "reject") {
+            const skill = await this.runtime.authoring.rejectSkill(name);
+            await this.reply(chatId, `rejected skill “${skill.name}”`);
+          } else if (verb === "on" || verb === "off") {
+            const skill = await this.runtime.authoring.setSkillEnabled(name, verb === "on");
+            await this.reply(chatId, `${verb === "on" ? "enabled" : "disabled"} skill “${skill.name}”`);
+          } else if (verb === "rm" || verb === "remove") {
+            const skill = await this.runtime.authoring.removeSkill(name);
+            await this.reply(chatId, `removed skill “${skill.name}”`);
+          } else {
+            await this.reply(chatId, "usage: /skill approve|reject|on|off|rm <name>");
+          }
+          return;
+        }
+
+        case "tools": {
+          const tools = await this.runtime.authoring.listTools();
+          await this.reply(
+            chatId,
+            tools.length === 0
+              ? "no authored tools yet — send /author to draft one, or ask me to use tool_propose"
+              : tools
+                  .map(
+                    (tool) =>
+                      `${tool.status === "pending" ? "pending" : tool.enabled ? "on " : "off"} ${tool.name} · ${tool.spec.kind} · ${tool.description}${
+                        tool.status === "pending" ? `\n  approve: /tool approve ${tool.name}` : ""
+                      }`,
+                  )
+                  .join("\n"),
+          );
+          return;
+        }
+
+        case "tool": {
+          const [verb, ...tail] = command.arg.split(/\s+/);
+          const name = tail.join(" ").trim();
+          if (!verb || !name) {
+            await this.reply(chatId, "usage: /tool approve|reject|on|off|rm <name>");
+            return;
+          }
+          if (verb === "approve") {
+            const tool = await this.runtime.authoring.approveTool(name);
+            await this.runtime.refreshAuthoredTools();
+            await this.reply(chatId, `approved tool “${tool.name}” — it is callable now`);
+          } else if (verb === "reject") {
+            const tool = await this.runtime.authoring.rejectTool(name);
+            await this.reply(chatId, `rejected tool “${tool.name}”`);
+          } else if (verb === "on" || verb === "off") {
+            const tool = await this.runtime.authoring.setToolEnabled(name, verb === "on");
+            await this.runtime.refreshAuthoredTools();
+            await this.reply(chatId, `${verb === "on" ? "enabled" : "disabled"} tool “${tool.name}”`);
+          } else if (verb === "rm" || verb === "remove") {
+            const tool = await this.runtime.authoring.removeTool(name);
+            await this.runtime.refreshAuthoredTools();
+            await this.reply(chatId, `removed tool “${tool.name}”`);
+          } else {
+            await this.reply(chatId, "usage: /tool approve|reject|on|off|rm <name>");
+          }
+          return;
+        }
+
+        case "author": {
+          const outcome = await this.runtime.author.propose(signal);
+          await this.reply(
+            chatId,
+            outcome.kind === "skipped"
+              ? `no draft: ${outcome.reason}`
+              : `drafted ${outcome.kind} “${outcome.name}” — approve with /${outcome.kind} approve ${outcome.name}`,
+          );
+          return;
+        }
+
         default:
           await this.reply(chatId, `unknown command /${command.command} — try /help`);
       }
@@ -644,6 +763,11 @@ export class TelegramBot {
       "/models — installed models",
       "/profile — identity and persona",
       "/jobs — scheduled jobs",
+      "/skills — approved and pending skills",
+      "/skill approve|reject|on|off|rm <name>",
+      "/tools — approved and pending authored tools",
+      "/tool approve|reject|on|off|rm <name>",
+      "/author — draft one skill or tool now",
       "/whoami — chat, user, and session IDs",
       "/help — this text",
     ].join("\n");

@@ -62,6 +62,14 @@ approval = "dangerous"
 network = true
 shell_timeout_ms = 30000
 
+[authoring]
+# Let the daemon draft skills or declarative tools while idle. Drafts are
+# written to skills/pending and tools/pending and never activate by themselves.
+enabled = false
+idle_minutes = 30
+interval_hours = 24
+max_pending = 8
+
 [telegram]
 # Create a bot with @BotFather and paste the token here, or set
 # OPENARC_TELEGRAM_TOKEN. Leave empty to disable the openarc telegram command.
@@ -118,6 +126,14 @@ const RawSchema = z.object({
       approval: z.enum(["dangerous", "all", "none"]).optional(),
       network: z.boolean().optional(),
       shell_timeout_ms: z.number().int().min(1000).max(300_000).optional(),
+    })
+    .optional(),
+  authoring: z
+    .object({
+      enabled: z.boolean().optional(),
+      idle_minutes: z.number().int().min(1).max(1440).optional(),
+      interval_hours: z.number().int().min(1).max(720).optional(),
+      max_pending: z.number().int().min(1).max(50).optional(),
     })
     .optional(),
   telegram: z
@@ -201,6 +217,22 @@ export function loadConfig(home = openArcHome()): OpenArcConfig {
     if (raw.tools.shell_timeout_ms !== undefined) {
       config.tools.shellTimeoutMs = raw.tools.shell_timeout_ms;
     }
+  }
+  if (raw.authoring) {
+    if (raw.authoring.enabled !== undefined) config.authoring.enabled = raw.authoring.enabled;
+    if (raw.authoring.idle_minutes !== undefined) {
+      config.authoring.idleMinutes = raw.authoring.idle_minutes;
+    }
+    if (raw.authoring.interval_hours !== undefined) {
+      config.authoring.intervalHours = raw.authoring.interval_hours;
+    }
+    if (raw.authoring.max_pending !== undefined) {
+      config.authoring.maxPending = raw.authoring.max_pending;
+    }
+  }
+  if (process.env["OPENARC_AUTHORING"] !== undefined) {
+    const value = process.env["OPENARC_AUTHORING"].trim().toLowerCase();
+    config.authoring.enabled = value === "1" || value === "true" || value === "on";
   }
   if (raw.telegram) {
     if (raw.telegram.token !== undefined) config.telegram.token = raw.telegram.token.trim();

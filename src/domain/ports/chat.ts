@@ -13,6 +13,8 @@ export interface ChatRequest {
   temperature: number;
   numCtx: number;
   keepAlive?: string;
+  /** Ask providers that support it to constrain output to a JSON object. */
+  format?: "json";
   signal?: AbortSignal;
 }
 

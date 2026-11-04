@@ -76,6 +76,13 @@ export interface OpenArcConfig {
     network: boolean;
     shellTimeoutMs: number;
   };
+  authoring: {
+    /** Lets the daemon draft skills/tools while idle. Drafts still need approval. */
+    enabled: boolean;
+    idleMinutes: number;
+    intervalHours: number;
+    maxPending: number;
+  };
   telegram: {
     token: string;
     /** Numeric user IDs or @usernames. Empty means pairing mode. */
@@ -132,6 +139,12 @@ export function defaultConfig(home = join(homedir(), ".openarc")): OpenArcConfig
       approval: "dangerous",
       network: true,
       shellTimeoutMs: 30_000,
+    },
+    authoring: {
+      enabled: false,
+      idleMinutes: 30,
+      intervalHours: 24,
+      maxPending: 8,
     },
     telegram: {
       token: "",

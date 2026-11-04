@@ -60,3 +60,53 @@ describe("telegram configuration", () => {
     expect(config.telegram.allowedUsers).toEqual(["42", "@foo"]);
   });
 });
+
+describe("authoring configuration", () => {
+  let dir: string;
+  const saved = process.env["OPENARC_AUTHORING"];
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "openarc-authoring-"));
+    delete process.env["OPENARC_AUTHORING"];
+  });
+
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true });
+    if (saved === undefined) delete process.env["OPENARC_AUTHORING"];
+    else process.env["OPENARC_AUTHORING"] = saved;
+  });
+
+  it("is disabled by default and reads the [authoring] block", () => {
+    writeFileSync(
+      join(dir, "config.toml"),
+      [
+        "[authoring]",
+        "enabled = true",
+        "idle_minutes = 5",
+        "interval_hours = 12",
+        "max_pending = 3",
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+
+    const config = loadConfig(dir);
+
+    expect(config.authoring).toEqual({
+      enabled: true,
+      idleMinutes: 5,
+      intervalHours: 12,
+      maxPending: 3,
+    });
+  });
+
+  it("lets OPENARC_AUTHORING toggle idle authoring", () => {
+    writeFileSync(join(dir, "config.toml"), "[authoring]\nenabled = false\n", "utf8");
+    process.env["OPENARC_AUTHORING"] = "on";
+
+    expect(loadConfig(dir).authoring.enabled).toBe(true);
+
+    process.env["OPENARC_AUTHORING"] = "0";
+    expect(loadConfig(dir).authoring.enabled).toBe(false);
+  });
+});

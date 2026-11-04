@@ -5,7 +5,7 @@ import {
   chunkMessage,
   parseCommand,
 } from "../src/interface/telegram/TelegramBot";
-import type { Job } from "../src/domain/entities";
+import type { AuthoredTool, Job, Skill } from "../src/domain/entities";
 import {
   FakeTelegramApi,
   FakeTelegramRuntime,
@@ -192,6 +192,75 @@ describe("telegram bot", () => {
     expect(api.texts("42").at(-1)).toContain("Morning brief");
     expect(api.texts("42").at(-1)).toContain("0 9 * * 1-5");
     expect(api.texts("42").at(-1)).toContain("2 run(s)");
+  });
+
+  it("lists, approves, and disables skills and authored tools", async () => {
+    const { api, runtime, bot } = build();
+    const now = new Date();
+
+    await bot.handleUpdate(privateMessage("/skills"));
+    expect(api.texts("42").at(-1)).toContain("no skills yet");
+
+    const skill: Skill = {
+      id: "triage",
+      name: "triage",
+      description: "Use when triaging issues.",
+      content: "Classify the issue.",
+      enabled: true,
+      status: "pending",
+      source: "agent",
+      createdAt: now,
+      updatedAt: now,
+    };
+    runtime.skills.push(skill);
+    await bot.handleUpdate(privateMessage("/skills"));
+    expect(api.texts("42").at(-1)).toContain("pending triage");
+    expect(api.texts("42").at(-1)).toContain("/skill approve triage");
+
+    await bot.handleUpdate(privateMessage("/skill approve triage"));
+    expect(skill.status).toBe("active");
+    expect(api.texts("42").at(-1)).toContain("approved skill");
+
+    await bot.handleUpdate(privateMessage("/skill off triage"));
+    expect(skill.enabled).toBe(false);
+
+    await bot.handleUpdate(privateMessage("/tools"));
+    expect(api.texts("42").at(-1)).toContain("no authored tools yet");
+
+    const tool: AuthoredTool = {
+      id: "release_notes",
+      name: "release_notes",
+      title: "Release notes",
+      description: "Render release notes.",
+      parameters: { type: "object", properties: {} },
+      spec: { kind: "template", template: "hello" },
+      permissions: [],
+      enabled: true,
+      status: "pending",
+      source: "agent",
+      createdAt: now,
+      updatedAt: now,
+    };
+    runtime.authoredTools.push(tool);
+    await bot.handleUpdate(privateMessage("/tools"));
+    expect(api.texts("42").at(-1)).toContain("template");
+    expect(api.texts("42").at(-1)).toContain("/tool approve release_notes");
+
+    await bot.handleUpdate(privateMessage("/tool approve release_notes"));
+    expect(tool.status).toBe("active");
+    expect(runtime.refreshedTools).toHaveLength(1);
+  });
+
+  it("drafts capabilities on /author", async () => {
+    const { api, runtime, bot } = build();
+
+    await bot.handleUpdate(privateMessage("/author"));
+    expect(api.texts("42").at(-1)).toContain("no draft");
+
+    runtime.authorOutcome = { kind: "skill", name: "release-checklist" };
+    await bot.handleUpdate(privateMessage("/author"));
+    expect(api.texts("42").at(-1)).toContain("drafted skill");
+    expect(api.texts("42").at(-1)).toContain("/skill approve release-checklist");
   });
 
   it("rejects strangers, groups, and echoes the id in pairing mode", async () => {
