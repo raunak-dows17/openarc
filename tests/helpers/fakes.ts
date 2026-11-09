@@ -13,6 +13,7 @@ import type {
   ModelStat,
   Persona,
   ProfileState,
+  SessionSummary,
   ToolCall,
   ToolManifest,
   ToolResult,
@@ -158,6 +159,10 @@ export class FakeKnowledgeLedger implements KnowledgeLedger {
     return [];
   }
 
+  async list(limit: number): Promise<KnowledgeEntry[]> {
+    return this.entries.slice(0, limit);
+  }
+
   async stats(): Promise<{ count: number; fresh: number; stale: number }> {
     return { count: this.entries.length, fresh: this.entries.length, stale: 0 };
   }
@@ -196,6 +201,7 @@ export class FakePageReader implements PageReader {
 export class FakeSessionStore implements SessionStore {
   readonly messages = new Map<string, Message[]>();
   readonly channels = new Map<string, string>();
+  readonly titles = new Map<string, string>();
   private counter = 0;
 
   constructor(private readonly uniqueIds = false) {}
@@ -210,10 +216,39 @@ export class FakeSessionStore implements SessionStore {
     const list = this.messages.get(sessionId) ?? [];
     list.push(message);
     this.messages.set(sessionId, list);
+    if (message.role === "user" && !this.titles.has(sessionId)) {
+      const title = message.content.replace(/\s+/g, " ").trim().slice(0, 72);
+      if (title) this.titles.set(sessionId, title);
+    }
   }
 
   async recentMessages(sessionId: string): Promise<Message[]> {
     return [...(this.messages.get(sessionId) ?? [])];
+  }
+
+  async listSessions(limit: number): Promise<SessionSummary[]> {
+    return [...this.messages.entries()]
+      .slice(0, limit)
+      .map(([id, messages]) => ({
+        id,
+        messageCount: messages.length,
+        createdAt: messages[0]?.createdAt ?? new Date(0),
+        updatedAt: messages[messages.length - 1]?.createdAt ?? new Date(0),
+        ...(this.titles.has(id) ? { title: this.titles.get(id) } : {}),
+      }));
+  }
+
+  async listMessages(sessionId: string, limit = 500): Promise<Message[]> {
+    return (this.messages.get(sessionId) ?? []).slice(0, limit);
+  }
+
+  async renameSession(sessionId: string, title: string): Promise<void> {
+    this.titles.set(sessionId, title);
+  }
+
+  async deleteSession(sessionId: string): Promise<void> {
+    this.messages.delete(sessionId);
+    this.titles.delete(sessionId);
   }
 
   async sessionForChannel(channel: string, key: string): Promise<string | undefined> {

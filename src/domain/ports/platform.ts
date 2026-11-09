@@ -15,6 +15,7 @@ import type {
   Persona,
   ProfileState,
   SearchResult,
+  SessionSummary,
   Skill,
   SkillIndexEntry,
   ToolCall,
@@ -134,6 +135,12 @@ export interface SessionStore {
   appendMessage(sessionId: string, message: Message): Promise<void>;
   recentMessages(sessionId: string, limit: number): Promise<Message[]>;
   newSessionId(): string;
+  /** Recent sessions for the TUI browser, newest first. */
+  listSessions(limit: number): Promise<SessionSummary[]>;
+  /** Every persisted message for a session, oldest first. */
+  listMessages(sessionId: string, limit?: number): Promise<Message[]>;
+  renameSession(sessionId: string, title: string): Promise<void>;
+  deleteSession(sessionId: string): Promise<void>;
   /** The session bound to an interface channel, such as a Telegram chat. */
   sessionForChannel(channel: string, key: string): Promise<string | undefined>;
   setSessionForChannel(channel: string, key: string, sessionId: string, at: Date): Promise<void>;

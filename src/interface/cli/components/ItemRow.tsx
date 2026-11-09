@@ -7,6 +7,11 @@ export interface Item {
   role: ItemRole;
   text: string;
   meta?: string;
+  at?: Date;
+  model?: string;
+  durationMs?: number;
+  tokens?: number;
+  rating?: "good" | "bad";
 }
 
 function truncateLines(text: string, limit: number): string {

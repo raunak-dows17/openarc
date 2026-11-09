@@ -82,6 +82,7 @@ approval_timeout_seconds = 120
 
 [ui]
 compact = false
+theme = "arc"
 `;
 
 const RawSchema = z.object({
@@ -143,7 +144,12 @@ const RawSchema = z.object({
       approval_timeout_seconds: z.number().int().min(10).max(3600).optional(),
     })
     .optional(),
-  ui: z.object({ compact: z.boolean().optional() }).optional(),
+  ui: z
+    .object({
+      compact: z.boolean().optional(),
+      theme: z.enum(["arc", "contrast", "mono"]).optional(),
+    })
+    .optional(),
 });
 
 export function openArcHome(): string {
@@ -246,6 +252,7 @@ export function loadConfig(home = openArcHome()): OpenArcConfig {
     }
   }
   if (raw.ui?.compact !== undefined) config.ui.compact = raw.ui.compact;
+  if (raw.ui?.theme) config.ui.theme = raw.ui.theme;
 
   const envProvider = process.env["OPENARC_PROVIDER"]?.trim();
   if (envProvider) {

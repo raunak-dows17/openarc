@@ -37,6 +37,7 @@ import { ManageProfile } from "../application/use-cases/profile/ManageProfile";
 import { ManageCreatorProfiles } from "../application/use-cases/studio/ManageCreatorProfiles";
 import { ManageInstructions } from "../application/use-cases/instructions/ManageInstructions";
 import { ManageJobs } from "../application/use-cases/jobs/ManageJobs";
+import { ManageSessions } from "../application/use-cases/sessions/ManageSessions";
 import { RunJob } from "../application/use-cases/jobs/RunJob";
 import { Daemon, type DaemonOptions } from "../application/use-cases/jobs/Daemon";
 import { ManageCapabilities } from "../application/use-cases/capabilities/ManageCapabilities";
@@ -103,6 +104,7 @@ export interface OpenArc {
   authoring: ManageCapabilities;
   author: AuthorCapability;
   jobs: ManageJobs;
+  sessionBrowser: ManageSessions;
   jobStore: SqliteJobStore;
   runJob: RunJob;
   createDaemon(options?: DaemonOptions): Daemon;
@@ -247,6 +249,7 @@ export async function createContainer(options: ContainerOptions = {}): Promise<O
   });
   const instructions = new ManageInstructions({ instructions: instructionStore, clock });
   const jobs = new ManageJobs({ jobs: jobStore, clock });
+  const sessionBrowser = new ManageSessions({ sessions, workspace: config.paths.workspace });
   const runJob = new RunJob({ jobs: jobStore, agent, sessions, clock });
   const author = new AuthorCapability({
     chatModel: model,
@@ -290,6 +293,7 @@ export async function createContainer(options: ContainerOptions = {}): Promise<O
     authoring: capabilities,
     author,
     jobs,
+    sessionBrowser,
     jobStore,
     runJob,
     createDaemon: (options: DaemonOptions = {}) => {

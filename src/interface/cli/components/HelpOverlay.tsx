@@ -52,10 +52,16 @@ export function HelpOverlay({ onClose }: { onClose: () => void }) {
           Keys
         </Text>
         <Text dimColor>ctrl+k  command palette</Text>
+        <Text dimColor>ctrl+r  prompt history</Text>
         <Text dimColor>ctrl+g  this help</Text>
+        <Text dimColor>ctrl+t  colour theme</Text>
+        <Text dimColor>ctrl+n  new session</Text>
+        <Text dimColor>ctrl+1-7  jump to a view</Text>
+        <Text dimColor>tab     cycle composer, view, sidebar</Text>
         <Text dimColor>esc     cancel a turn, close a panel, or clear the composer</Text>
-        <Text dimColor>↑ / ↓   command history</Text>
-        <Text dimColor>enter   send</Text>
+        <Text dimColor>PgUp/Dn scroll the transcript (view focus)</Text>
+        <Text dimColor>g / b   rate the last answer (view focus)</Text>
+        <Text dimColor>enter   send or activate</Text>
       </Box>
     </Box>
   );

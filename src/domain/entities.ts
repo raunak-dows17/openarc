@@ -35,6 +35,15 @@ export interface Message extends ModelMessage {
   tokens?: number;
 }
 
+/** A lightweight row for the session browser. */
+export interface SessionSummary {
+  id: string;
+  title?: string;
+  messageCount: number;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
 export interface Usage {
   promptTokens?: number;
   completionTokens?: number;

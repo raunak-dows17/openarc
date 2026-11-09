@@ -91,6 +91,7 @@ export interface OpenArcConfig {
   };
   ui: {
     compact: boolean;
+    theme: "arc" | "contrast" | "mono";
   };
 }
 
@@ -153,6 +154,7 @@ export function defaultConfig(home = join(homedir(), ".openarc")): OpenArcConfig
     },
     ui: {
       compact: false,
+      theme: "arc",
     },
   };
 }

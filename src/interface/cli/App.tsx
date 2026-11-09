@@ -1,5 +1,5 @@
-import { Box, Static, Text, useApp, useInput } from "ink";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Box, Text, useApp, useInput, useStdout, useWindowSize } from "ink";
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { randomUUID } from "node:crypto";
 import type { ContextReport, Citation, CreatorProfile } from "../../domain/entities";
 import type { AgentEvent } from "../../domain/events";
@@ -7,14 +7,34 @@ import type { ApprovalDecision, ApprovalGateway } from "../../domain/ports/platf
 import type { OpenArc } from "../../composition/container";
 import { commandDetail, findCommand, type CommandSpec } from "./commands";
 import { reactorArt } from "./brand";
-import { ArcReactor, BrandHeader } from "./components/Brand";
-import { StatusBar } from "./components/StatusBar";
-import { ItemRow, type Item, type ItemRole } from "./components/ItemRow";
 import { ApprovalCard, type PendingApproval } from "./components/ApprovalCard";
 import { HelpOverlay } from "./components/HelpOverlay";
 import { CommandPalette } from "./components/CommandPalette";
 import { Composer } from "./components/Composer";
 import { StudioSetup } from "./components/StudioSetup";
+import { Header } from "./components/Header";
+import { Sidebar, type Attention, type SidebarMetrics } from "./components/Sidebar";
+import { Footer } from "./components/Footer";
+import { HistoryPalette } from "./components/HistoryPalette";
+import { ThemePicker } from "./components/ThemePicker";
+import { SourceInspector } from "./components/SourceInspector";
+import { ChatView } from "./views/ChatView";
+import { SessionsView } from "./views/SessionsView";
+import { MemoryView } from "./views/MemoryView";
+import { JobsView } from "./views/JobsView";
+import { CapabilitiesView } from "./views/CapabilitiesView";
+import { StudioView } from "./views/StudioView";
+import { StatsView } from "./views/StatsView";
+import { useTheme } from "./theme";
+import {
+  initialUi,
+  uiReducer,
+  VIEWS,
+  type FocusTarget,
+  type Toast,
+  type ViewId,
+} from "./router";
+import type { Item, ItemRole } from "./components/ItemRow";
 import type {
   CreatorProfileInput,
   CreatorProfilePatch,
@@ -78,6 +98,9 @@ const STUDIO_LIST_FIELDS = new Set<keyof CreatorProfilePatch>([
 
 export function App({ container, sessionId: initialSession }: Props) {
   const { exit } = useApp();
+  const { stdout } = useStdout();
+  const size = useWindowSize();
+  const { theme, setTheme } = useTheme();
   const [items, setItems] = useState<Item[]>([]);
   const [input, setInput] = useState("");
   const [live, setLive] = useState("");
@@ -91,12 +114,33 @@ export function App({ container, sessionId: initialSession }: Props) {
   const [identity, setIdentity] = useState(container.profile);
   const [helpOpen, setHelpOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [themeOpen, setThemeOpen] = useState(false);
+  const [sourceIndex, setSourceIndex] = useState<number | null>(null);
   const [studioSetup, setStudioSetup] = useState(false);
   const [history, setHistory] = useState<string[]>([]);
-  const [historyIndex, setHistoryIndex] = useState(-1);
   const [brandFrame, setBrandFrame] = useState(0);
   const [elapsedMs, setElapsedMs] = useState(0);
   const [tokensPerSecond, setTokensPerSecond] = useState<number | undefined>(undefined);
+  const [ui, dispatch] = useReducer(uiReducer, undefined, initialUi);
+  const [inline, setInline] = useState(container.config.ui.compact);
+  const [metrics, setMetrics] = useState<SidebarMetrics>({
+    used: 0,
+    numCtx: container.plan.numCtx,
+    memories: 0,
+    knowledge: 0,
+    fresh: 0,
+    sources: 0,
+    tokensPerSecond: undefined,
+  });
+  const [attention, setAttention] = useState<Attention>({
+    approval: false,
+    pendingCapabilities: 0,
+    failedJobs: 0,
+  });
+  const [speedHistory, setSpeedHistory] = useState<number[]>([]);
+  const [ctxHistory, setCtxHistory] = useState<number[]>([]);
+  const [turns, setTurns] = useState(0);
 
   const bufferRef = useRef("");
   const resolverRef = useRef<((decision: ApprovalDecision) => void) | null>(null);
@@ -104,6 +148,23 @@ export function App({ container, sessionId: initialSession }: Props) {
   const abortRef = useRef<AbortController | null>(null);
   const cancelledRef = useRef(false);
   const turnStartRef = useRef<number | null>(null);
+  const lastAssistantRef = useRef<string | null>(null);
+  const toastIdRef = useRef(0);
+
+  const width = size.columns;
+  const rows = size.rows;
+  const showSidebar = !inline && width >= 96 && rows >= 22;
+  const fullscreen = !inline && rows >= 20 && Boolean(process.stdout.isTTY);
+
+  const notify = useCallback(
+    (text: string, tone: Toast["tone"] = "info") => {
+      toastIdRef.current += 1;
+      const id = toastIdRef.current;
+      dispatch({ type: "toast", toast: { id, text, tone } });
+      setTimeout(() => dispatch({ type: "dismiss-toast", id }), 3600);
+    },
+    [],
+  );
 
   const gateway = useMemo<ApprovalGateway>(
     () => ({
@@ -128,6 +189,68 @@ export function App({ container, sessionId: initialSession }: Props) {
   useEffect(() => {
     container.setApprovals(gateway);
   }, [container, gateway]);
+
+  useEffect(() => {
+    if (!fullscreen) return;
+    const out = stdout;
+    out.write("\u001b[?1049h");
+    out.write("\u001b[?25h");
+    return () => {
+      out.write("\u001b[?1049l");
+    };
+  }, [fullscreen, stdout]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const load = async () => {
+      try {
+        const [memory, knowledge, pendingCount, jobs] = await Promise.all([
+          container.memory.stats(),
+          container.knowledge.stats(),
+          container.authoring.pendingCount(),
+          container.jobs.list(),
+        ]);
+        if (cancelled) return;
+        setMetrics((current) => ({
+          ...current,
+          memories: memory.count,
+          knowledge: knowledge.count,
+          fresh: knowledge.fresh,
+          numCtx: container.plan.numCtx,
+        }));
+        setAttention({
+          approval: false,
+          pendingCapabilities: pendingCount,
+          failedJobs: jobs.filter((job) => job.lastStatus === "error").length,
+        });
+      } catch {
+        // The sidebar is best-effort; never break a turn because a count failed.
+      }
+    };
+    void load();
+    const timer = setInterval(load, 20_000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [container]);
+
+  useEffect(() => {
+    setAttention((current) => ({ ...current, approval: pending !== null }));
+  }, [pending]);
+
+  useEffect(() => {
+    setMetrics((current) => ({ ...current, sources: sources.length }));
+  }, [sources]);
+
+  useEffect(() => {
+    setMetrics((current) => ({
+      ...current,
+      used: report?.used ?? 0,
+      numCtx: report?.numCtx ?? model.ctx,
+      tokensPerSecond,
+    }));
+  }, [report, model.ctx, tokensPerSecond]);
 
   useEffect(() => {
     const timer = setInterval(() => {
@@ -156,10 +279,15 @@ export function App({ container, sessionId: initialSession }: Props) {
   }, [busy]);
 
   const push = (role: ItemRole, text: string, meta?: string): void => {
-    setItems((previous) => [
-      ...previous,
-      { id: randomUUID(), role, text, ...(meta ? { meta } : {}) },
-    ]);
+    const item: Item = {
+      id: randomUUID(),
+      role,
+      text,
+      ...(meta ? { meta } : {}),
+      at: new Date(),
+    };
+    if (role === "assistant") lastAssistantRef.current = item.id;
+    setItems((previous) => [...previous, item].slice(-240));
   };
 
   const resolveApproval = (decision: ApprovalDecision): void => {
@@ -167,6 +295,108 @@ export function App({ container, sessionId: initialSession }: Props) {
     resolverRef.current = null;
     setPending(null);
     resolver?.(decision);
+  };
+
+  const switchView = (view: ViewId): void => {
+    dispatch({ type: "view", view });
+    dispatch({ type: "focus", focus: "content" });
+  };
+
+  const startNewSession = (): void => {
+    setSessionId(randomUUID());
+    setItems([]);
+    setLive("");
+    setSources([]);
+    setReport(null);
+    setTokensPerSecond(undefined);
+    lastAssistantRef.current = null;
+    dispatch({ type: "view", view: "chat" });
+    dispatch({ type: "focus", focus: "composer" });
+    notify("started a new session", "success");
+  };
+
+  const resumeSession = (
+    id: string,
+    messages: Awaited<ReturnType<OpenArc["sessionBrowser"]["messages"]>>,
+  ): void => {
+    const mapped: Item[] = messages
+      .filter((message) => message.role === "user" || message.role === "assistant" || message.role === "tool")
+      .map((message) => ({
+        id: message.id,
+        role: message.role as ItemRole,
+        text: message.content,
+        at: message.createdAt,
+        ...(message.role === "tool" && message.toolName ? { meta: `${message.toolName} · loaded` } : {}),
+      }));
+    setSessionId(id);
+    setItems(mapped);
+    setLive("");
+    setSources([]);
+    setReport(null);
+    lastAssistantRef.current = [...mapped].reverse().find((item) => item.role === "assistant")?.id ?? null;
+    dispatch({ type: "view", view: "chat" });
+    dispatch({ type: "focus", focus: "composer" });
+    notify(`resumed ${id.slice(0, 8)} · ${mapped.length} messages`, "success");
+  };
+
+  const rateLast = async (rating: "good" | "bad"): Promise<void> => {
+    const turnItem = lastAssistantRef.current;
+    if (!turnItem) {
+      notify("no answer to rate in this session view", "warning");
+      return;
+    }
+    try {
+      const outcome = await container.feedback.execute({
+        sessionId,
+        rating,
+        ...(rating === "bad" ? { note: "rated from the dashboard" } : {}),
+      });
+      setItems((previous) =>
+        previous.map((item) => (item.id === turnItem ? { ...item, rating } : item)),
+      );
+      notify(
+        rating === "good"
+          ? `reinforced ${outcome.memoryAdjusted} memories · ${outcome.knowledgeAdjusted} sources`
+          : `disputed ${outcome.knowledgeAdjusted} sources · will re-verify`,
+        rating === "good" ? "success" : "warning",
+      );
+    } catch (error) {
+      notify(error instanceof Error ? error.message : String(error), "danger");
+    }
+  };
+
+  const runJobUnattended = (job: { name: string }): void => {
+    if (busy) {
+      notify("finish the current turn first", "warning");
+      return;
+    }
+    void (async () => {
+      setBusy(true);
+      setStatus(`running job “${job.name}”…`);
+      container.setApprovals({ request: async () => "deny" });
+      try {
+        const target = await container.jobs.require(job.name);
+        const run = await container.runJob.execute(target);
+        notify(
+          run.status === "ok" ? `job “${job.name}” finished` : `job “${job.name}” failed`,
+          run.status === "ok" ? "success" : "danger",
+        );
+      } catch (error) {
+        notify(error instanceof Error ? error.message : String(error), "danger");
+      } finally {
+        container.setApprovals(gateway);
+        setBusy(false);
+        setStatus("");
+      }
+    })();
+  };
+
+  const cycleFocus = (backwards = false): void => {
+    if (showSidebar) {
+      dispatch({ type: "cycle-focus", backwards });
+      return;
+    }
+    dispatch({ type: "focus", focus: ui.focus === "composer" ? "content" : "composer" });
   };
 
   useInput(
@@ -180,55 +410,94 @@ export function App({ container, sessionId: initialSession }: Props) {
   );
 
   useInput((inputKey, key) => {
-    if (pending || studioSetup) return;
+    if (
+      pending ||
+      studioSetup ||
+      helpOpen ||
+      paletteOpen ||
+      historyOpen ||
+      themeOpen ||
+      sourceIndex !== null
+    ) {
+      return;
+    }
 
     if (key.ctrl && inputKey === "k" && !busy) {
       setPaletteOpen(true);
-      setHelpOpen(false);
+      return;
+    }
+    if (key.ctrl && inputKey === "r" && !busy) {
+      setHistoryOpen(true);
       return;
     }
     if (key.ctrl && inputKey === "g") {
       setHelpOpen(true);
-      setPaletteOpen(false);
+      return;
+    }
+    if (key.ctrl && inputKey === "t") {
+      setThemeOpen(true);
+      return;
+    }
+    if (key.ctrl && inputKey === "n" && !busy) {
+      startNewSession();
+      return;
+    }
+    if (key.ctrl && inputKey === "l") {
+      setItems([]);
+      setLive("");
+      notify("transcript cleared · session and memory intact");
+      return;
+    }
+    if (key.ctrl && /^[1-7]$/.test(inputKey)) {
+      const view = VIEWS[Number(inputKey) - 1];
+      if (view) switchView(view.id);
+      return;
+    }
+    if (key.tab) {
+      cycleFocus(Boolean(key.shift));
       return;
     }
     if (key.escape) {
-      if (helpOpen) {
-        setHelpOpen(false);
-        return;
-      }
-      if (paletteOpen) {
-        setPaletteOpen(false);
-        return;
-      }
       if (busy) {
         cancelledRef.current = true;
         abortRef.current?.abort();
         setStatus("cancelling…");
         return;
       }
-      if (input) setInput("");
-      return;
-    }
-
-    if (helpOpen || paletteOpen || busy) return;
-
-    if (key.upArrow) {
-      if (history.length === 0) return;
-      const next = historyIndex < 0 ? history.length - 1 : Math.max(0, historyIndex - 1);
-      setHistoryIndex(next);
-      setInput(history[next] ?? "");
-      return;
-    }
-    if (key.downArrow) {
-      if (historyIndex < 0) return;
-      const next = historyIndex + 1;
-      if (next >= history.length) {
-        setHistoryIndex(-1);
-        setInput("");
+      if (ui.focus === "composer") {
+        if (input) setInput("");
+        else dispatch({ type: "focus", focus: "content" });
       } else {
-        setHistoryIndex(next);
-        setInput(history[next] ?? "");
+        dispatch({ type: "focus", focus: "composer" });
+      }
+      return;
+    }
+
+    if (busy) return;
+
+    if (inputKey === "?" && ui.focus !== "composer") {
+      setHelpOpen(true);
+      return;
+    }
+
+    if (ui.focus === "sidebar") {
+      if (key.upArrow || inputKey === "k") {
+        dispatch({ type: "sidebar-move", delta: -1 });
+        return;
+      }
+      if (key.downArrow || inputKey === "j") {
+        dispatch({ type: "sidebar-move", delta: 1 });
+        return;
+      }
+      if (key.return) {
+        const view = VIEWS[ui.sidebarIndex];
+        if (view) switchView(view.id);
+        return;
+      }
+      const digit = Number(inputKey);
+      if (Number.isInteger(digit) && digit >= 1 && digit <= VIEWS.length) {
+        const view = VIEWS[digit - 1];
+        if (view) switchView(view.id);
       }
     }
   });
@@ -250,6 +519,10 @@ export function App({ container, sessionId: initialSession }: Props) {
         break;
       case "context":
         setReport(event.report);
+        setCtxHistory((previous) => [
+          ...previous,
+          event.report.numCtx > 0 ? event.report.used / event.report.numCtx : 0,
+        ].slice(-40));
         break;
       case "tool.requested":
         setStatus(`running ${event.call.name}…`);
@@ -290,8 +563,11 @@ export function App({ container, sessionId: initialSession }: Props) {
         const elapsed = started ? Date.now() - started : 0;
         const completion = event.usage?.completionTokens;
         if (completion && elapsed > 0) {
-          setTokensPerSecond(completion / (elapsed / 1000));
+          const speed = completion / (elapsed / 1000);
+          setTokensPerSecond(speed);
+          setSpeedHistory((previous) => [...previous, speed].slice(-40));
         }
+        setTurns((value) => value + 1);
         setStatus("");
         break;
       }
@@ -329,14 +605,36 @@ export function App({ container, sessionId: initialSession }: Props) {
       case "/logo":
         push("meta", reactorArt("idle", brandFrame).join("\n"), "local-first intelligence");
         return;
+      case "/view": {
+        const wanted = (argument || "chat").toLowerCase();
+        const view = VIEWS.find((entry) => entry.id === wanted || entry.label.toLowerCase() === wanted);
+        if (!view) {
+          notify(`unknown view “${argument}”`, "danger");
+          return;
+        }
+        switchView(view.id);
+        return;
+      }
+      case "/theme": {
+        const wanted = (argument || "").toLowerCase();
+        if (!wanted) {
+          setThemeOpen(true);
+          return;
+        }
+        if (wanted === "arc" || wanted === "contrast" || wanted === "mono") {
+          setTheme(wanted);
+          notify(`theme set to ${wanted}`, "success");
+          return;
+        }
+        notify("theme must be arc, contrast, or mono", "warning");
+        return;
+      }
+      case "/compact":
+        setInline((value) => !value);
+        notify(inline ? "full-screen layout on" : "compact layout on", "success");
+        return;
       case "/new":
-        setSessionId(randomUUID());
-        setItems([]);
-        setLive("");
-        setSources([]);
-        setReport(null);
-        setTokensPerSecond(undefined);
-        push("meta", "started a new session");
+        startNewSession();
         return;
       case "/models": {
         const models = await container.models.listModels();
@@ -945,13 +1243,14 @@ export function App({ container, sessionId: initialSession }: Props) {
 
   const submit = async (value: string): Promise<void> => {
     const text = value.replace(/[\r\n]/g, "").trim();
-    if (!text || busy || pending || helpOpen || paletteOpen || studioSetup) return;
+    if (!text || busy || pending || helpOpen || paletteOpen || historyOpen || themeOpen || studioSetup) {
+      return;
+    }
     setInput("");
     setHistory((previous) => {
       if (previous[previous.length - 1] === text) return previous;
       return [...previous, text].slice(-60);
     });
-    setHistoryIndex(-1);
 
     if (text.startsWith("/")) {
       await runCommand(text);
@@ -1003,83 +1302,227 @@ export function App({ container, sessionId: initialSession }: Props) {
         : "thinking"
       : "idle";
 
-  return (
-    <Box flexDirection="column" paddingX={1}>
-      <BrandHeader
-        agentName={identity.agentName}
-        state={reactorState}
-        frame={brandFrame}
-        provider={container.config.model.provider}
-      />
+  const sidebarWidth = width >= 130 ? 30 : 24;
+  const modalOpen =
+    helpOpen || paletteOpen || historyOpen || themeOpen || sourceIndex !== null || studioSetup || pending !== null;
+  const showComposer = !pending && !studioSetup;
+  const mainHeight = Math.max(6, rows - (showComposer ? 13 : 9));
+  const mainWidth = Math.max(30, width - (showSidebar ? sidebarWidth + 4 : 2));
 
-      <StatusBar
-        state={reactorState}
-        modelName={model.name}
-        numCtx={model.ctx}
-        used={report?.used ?? 0}
-        grounding={container.config.grounding.enabled}
-        sourceCount={sources.length}
-        status={status}
-        elapsedMs={elapsedMs}
-        tokensPerSecond={tokensPerSecond}
-      />
+  const tabs = (
+    <Box>
+      {VIEWS.map((entry) => (
+        <Text
+          key={entry.id}
+          color={entry.id === ui.view ? theme.accent : theme.muted}
+          backgroundColor={entry.id === ui.view ? theme.selection : undefined}
+          {...(entry.id === ui.view ? { bold: true } : { dimColor: true })}
+        >
+          {` ${entry.glyph} ${entry.label} `}
+        </Text>
+      ))}
+    </Box>
+  );
 
-      <Static items={items}>{(item) => <ItemRow key={item.id} item={item} />}</Static>
-
-      {streaming ? (
-        <Box marginTop={1}>
-          <ArcReactor state={reactorState} frame={brandFrame} compact />
-          <Text>{` ${live}`}</Text>
-        </Box>
-      ) : null}
-
-      {pending ? <ApprovalCard pending={pending} /> : null}
-
-      {helpOpen ? <HelpOverlay onClose={() => setHelpOpen(false)} /> : null}
-
-      {paletteOpen ? (
-        <CommandPalette
-          onClose={() => setPaletteOpen(false)}
-          onSelect={(command: CommandSpec) => {
-            setInput(`/${command.name}${command.usage.includes("<") || command.usage.includes("[") ? " " : ""}`);
-            setPaletteOpen(false);
-          }}
-        />
-      ) : null}
-
-      {studioSetup ? (
+  const main = (() => {
+    if (pending) {
+      return <ApprovalCard pending={pending} />;
+    }
+    if (studioSetup) {
+      return (
         <StudioSetup
           onCancel={() => {
             setStudioSetup(false);
-            push("meta", "Studio setup cancelled.");
+            notify("Studio setup cancelled");
           }}
           onComplete={async (input: CreatorProfileInput) => {
             const profile = await container.creatorProfiles.create(input);
             await container.creatorProfiles.use(profile.id);
             setStudioSetup(false);
-            push(
-              "meta",
-              `created and activated “${profile.name}”.\n${formatCreatorProfile(profile, true)}`,
-            );
+            dispatch({ type: "view", view: "studio" });
+            notify(`created and activated “${profile.name}”`, "success");
           }}
         />
-      ) : null}
+      );
+    }
+    if (helpOpen) return <HelpOverlay onClose={() => setHelpOpen(false)} />;
+    if (paletteOpen) {
+      return (
+        <CommandPalette
+          onClose={() => setPaletteOpen(false)}
+          onSelect={(command: CommandSpec) => {
+            setInput(
+              `/${command.name}${command.usage.includes("<") || command.usage.includes("[") ? " " : ""}`,
+            );
+            setPaletteOpen(false);
+            dispatch({ type: "focus", focus: "composer" });
+          }}
+        />
+      );
+    }
+    if (historyOpen) {
+      return (
+        <HistoryPalette
+          history={history}
+          onClose={() => setHistoryOpen(false)}
+          onSelect={(value) => {
+            setInput(value);
+            setHistoryOpen(false);
+            dispatch({ type: "focus", focus: "composer" });
+          }}
+        />
+      );
+    }
+    if (themeOpen) return <ThemePicker onClose={() => setThemeOpen(false)} />;
+    if (sourceIndex !== null) {
+      return (
+        <SourceInspector
+          sources={sources}
+          start={sourceIndex}
+          onClose={() => setSourceIndex(null)}
+        />
+      );
+    }
 
-      {!busy && !pending && !helpOpen && !paletteOpen && !studioSetup ? (
-        <Composer value={input} onChange={setInput} onSubmit={(value) => void submit(value)} />
-      ) : null}
+    switch (ui.view) {
+      case "chat":
+        return (
+          <ChatView
+            items={items}
+            live={live}
+            streaming={streaming}
+            sources={sources}
+            width={mainWidth}
+            height={mainHeight - 1}
+            active={ui.focus === "content" && !modalOpen && !busy}
+            onRate={(rating) => void rateLast(rating)}
+            onSource={(index) => setSourceIndex(index)}
+          />
+        );
+      case "sessions":
+        return (
+          <SessionsView
+            container={container}
+            active={ui.focus === "content"}
+            height={mainHeight - 1}
+            onResume={resumeSession}
+            onNew={startNewSession}
+            notify={notify}
+          />
+        );
+      case "memory":
+        return (
+          <MemoryView
+            container={container}
+            active={ui.focus === "content"}
+            height={mainHeight - 1}
+            notify={notify}
+          />
+        );
+      case "jobs":
+        return (
+          <JobsView
+            container={container}
+            active={ui.focus === "content"}
+            height={mainHeight - 1}
+            notify={notify}
+            onRun={runJobUnattended}
+          />
+        );
+      case "capabilities":
+        return (
+          <CapabilitiesView
+            container={container}
+            active={ui.focus === "content"}
+            height={mainHeight - 1}
+            notify={notify}
+          />
+        );
+      case "studio":
+        return (
+          <StudioView
+            container={container}
+            active={ui.focus === "content"}
+            height={mainHeight - 1}
+            notify={notify}
+            onNew={() => setStudioSetup(true)}
+          />
+        );
+      case "stats":
+        return (
+          <StatsView
+            container={container}
+            active={ui.focus === "content"}
+            height={mainHeight - 1}
+            speedHistory={speedHistory}
+            ctxHistory={ctxHistory}
+            turns={turns}
+            notify={notify}
+          />
+        );
+      default:
+        return null;
+    }
+  })();
 
-      {!busy && !pending && !helpOpen && !paletteOpen && !studioSetup ? (
+  return (
+    <Box flexDirection="column" width={width} height={Math.max(18, rows - 1)}>
+      <Header
+        agentName={identity.agentName}
+        view={ui.view}
+        sessionId={sessionId}
+        provider={container.config.model.provider}
+        modelName={model.name}
+        state={reactorState}
+        frame={brandFrame}
+        used={report?.used ?? 0}
+        numCtx={report?.numCtx ?? model.ctx}
+        width={width}
+      />
+
+      <Box flexDirection="row" flexGrow={1} marginTop={1}>
+        {showSidebar ? (
+          <Sidebar
+            view={ui.view}
+            focus={ui.focus}
+            index={ui.sidebarIndex}
+            metrics={metrics}
+            attention={attention}
+            width={sidebarWidth}
+            height={mainHeight}
+          />
+        ) : null}
+        <Box
+          flexDirection="column"
+          flexGrow={1}
+          paddingX={showSidebar ? 1 : 0}
+          height={mainHeight}
+        >
+          {showSidebar ? null : tabs}
+          {main}
+        </Box>
+      </Box>
+
+      {showComposer ? (
         <Box marginTop={1}>
-          <Text dimColor>enter send · ctrl+k commands · ctrl+g help · ↑↓ history · ctrl+c quit</Text>
+          <Composer
+            value={input}
+            onChange={setInput}
+            onSubmit={(value) => void submit(value)}
+            focused={ui.focus === "composer" && !modalOpen && !busy}
+            busy={busy}
+          />
         </Box>
       ) : null}
 
-      {busy && !pending ? (
-        <Box marginTop={1}>
-          <Text dimColor>esc cancel the current turn</Text>
-        </Box>
-      ) : null}
+      <Footer
+        view={ui.view}
+        focus={ui.focus}
+        busy={busy}
+        status={busy && status ? `${status}${elapsedMs > 0 ? ` · ${(elapsedMs / 1000).toFixed(1)}s` : ""}` : ""}
+        toasts={ui.toasts}
+        width={width}
+      />
     </Box>
   );
 }

@@ -3,6 +3,7 @@ import { render } from "ink";
 import { createContainer } from "./composition/container";
 import { VERSION } from "./version";
 import { App } from "./interface/cli/App";
+import { ThemeProvider } from "./interface/cli/theme";
 import { parseArgs } from "./interface/cli/args";
 import { runDoctor } from "./interface/cli/doctor";
 import { printError, printHelp } from "./interface/cli/help";
@@ -184,9 +185,14 @@ async function main(): Promise<void> {
     return;
   }
 
-  const app = render(<App container={container} sessionId={sessionId} />, {
-    exitOnCtrlC: true,
-  });
+  const app = render(
+    <ThemeProvider initial={container.config.ui.theme}>
+      <App container={container} sessionId={sessionId} />
+    </ThemeProvider>,
+    {
+      exitOnCtrlC: true,
+    },
+  );
 
   await app.waitUntilExit();
   container.close();

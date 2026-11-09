@@ -73,16 +73,72 @@ openarc skill|tool approve|reject|on|off|rm <name>
 openarc author                 draft one skill or tool now
 ```
 
-Inside the TUI: `/help`, `/model <name>`, `/models`, `/memory`, `/sources`, `/context`, `/good [note]`, `/bad [note]`, `/stats`, `/profile`, `/name <text>`, `/callme <text>`, `/personas`, `/persona`, `/instructions`, `/instruction`, `/jobs`, `/job`, `/studio`, `/skills`, `/skill`, `/tools`, `/tool`, `/author`, `/new`, `/clear`, `/logo`, `/exit`.
+Inside the TUI: `/help`, `/view <name>`, `/theme <name>`, `/compact`, `/model <name>`, `/models`, `/memory`, `/sources`, `/context`, `/good [note]`, `/bad [note]`, `/stats`, `/profile`, `/name <text>`, `/callme <text>`, `/personas`, `/persona`, `/instructions`, `/instruction`, `/jobs`, `/job`, `/studio`, `/skills`, `/skill`, `/tools`, `/tool`, `/author`, `/new`, `/clear`, `/logo`, `/exit`.
 
-The TUI has a searchable command palette and contextual help, so you do not need to memorise the list:
+### The workspace
+
+The TUI is a full-screen workspace, not a single prompt line. It opens into the alternate screen when the terminal is large enough and falls back to an inline, compact layout on short terminals or when `[ui].compact = true`. `^1`–`^7` jump between views; `tab` cycles focus through the composer, the active view, and the sidebar.
 
 ```
-ctrl+k   command palette          ctrl+g   searchable help
-esc      cancel a turn / close   ↑ / ↓    command history
+╭──────────────────────────────────────────────────────────────────────────────╮
+│ ● OPENARC  Chat                                   ollama · qwen3:8b  ● ready │
+│ Arc · local-first intelligence                          ctx ▰▰▰▱▱▱▱▱ 3.1k/8k │
+╰──────────────────────────────────────────────────────────────────────────────╯
+
+╭─ WORKSPACE ─────────╮  ◆ Chat  ▤ Sessions  ◈ Memory  ◷ Jobs  ◇ Skills  ▣ Studio  ▥ Stats
+│   1 ◆ Chat          │
+│   2 ▤ Sessions      │  ❯ how does the grounding gate decide when to search?
+│   3 ◈ Memory        │
+│   4 ◷ Jobs          │  ◉ qwen3:8b · 4.2s · 312 tok
+│   5 ◇ Skills        │  The gate reuses fresh knowledge when the best hit
+│   6 ▣ Studio        │  scores ≥ 0.62 and every relevant entry is trusted.
+│   7 ▥ Stats         │  Otherwise it fetches the web. [1][2]
+│                     │
+│ SYSTEM              │  evidence  [1] nodejs.org  [2] github.com
+│ ctx ▰▰▰▱▱▱▱▱ 3.1k   │
+│ mem 128 · kn 46     │
+│ speed 42.0 tok/s    │
+│                     │
+│ ATTENTION           │
+│ ! 2 drafts          │
+│ all clear otherwise │
+╰─────────────────────╯
+
+╭──────────────────────────────────────────────────────────────────────────────╮
+│ ❯ ask anything, or type / for commands                                       │
+╰──────────────────────────────────────────────────────────────────────────────╯
+ PgUp/PgDn scroll · g good · b bad · t tools · 1-9 source   composer · tab focus · ? help
 ```
 
-While a turn is running, the status bar shows the stage, elapsed time, model, context usage, and citations. `esc` aborts the turn. Tool approvals show the reason, permissions, affected path/command/URL, and an edit preview — not raw JSON.
+| Key | Action |
+| --- | --- |
+| `tab` / `shift+tab` | Cycle focus: composer → view → sidebar |
+| `^1` … `^7` | Jump to Chat, Sessions, Memory, Jobs, Skills, Studio, Stats |
+| `^k` | Searchable command palette |
+| `^r` | Searchable prompt history |
+| `^g` / `?` | Keyboard help |
+| `^t` | Theme picker (`arc`, `contrast`, `mono`) |
+| `^n` | New session |
+| `^l` | Clear the transcript without clearing the session |
+| `esc` | Cancel a turn, close a panel, or return to the composer |
+| `PgUp` / `PgDn`, `home` / `end` | Scroll the transcript |
+| `g` / `b` | Rate the last answer |
+| `1`–`9` | Inspect a citation |
+| `t` | Toggle verbose tool output |
+
+The seven views:
+
+- **Chat** renders Markdown (headings, lists, tables, quotes, fenced code), streams answers, exposes citations, and keeps per-answer ratings inline.
+- **Sessions** browses recent conversations, previews messages, resumes, renames, deletes, and exports to `workspace/exports/*.md`.
+- **Memory** explores memories and knowledge, searches both, shows confidence/freshness, and forgets a memory.
+- **Jobs** lists schedules, pauses or runs a job, inspects run history, and adds a job through a three-step wizard.
+- **Skills** reviews pending and active skills and authored tools, with approve, reject, and enable/disable.
+- **Studio** lists creator profiles, switches the active one, removes profiles, and launches the setup wizard.
+- **Stats** shows feedback totals, a model leaderboard, memory distribution, live speed/context sparklines, and capacity notes.
+
+The active theme is stored under `[ui].theme`; `/theme` opens a picker and `/compact` toggles the inline layout. Sidebar counts poll in the background, and any failed job, pending draft, or waiting approval is surfaced as attention.
+
+While a turn is running, the footer shows the stage, elapsed time, and a cancel hint; the header keeps the reactor state, model, and context gauge visible. `esc` aborts the turn. Tool approvals show the reason, permissions, affected path/command/URL, and an edit preview — not raw JSON.
 
 Rate a turn as soon as it finishes to teach openarc. Feedback is applied once per turn, adjusts how strongly the memories and sources behind that answer are recalled, and records which model produced a good answer. A `bad` rating drops the cited sources below the trust line, so the next relevant question re-verifies them on the web instead of repeating the same claim.
 
@@ -236,7 +292,8 @@ allowed_users = []        # numeric IDs or @usernames; empty = pairing mode
 approval_timeout_seconds = 120
 
 [ui]
-compact = false
+compact = false           # true = inline layout, no alternate screen
+theme = "arc"             # "arc" | "contrast" | "mono"
 ```
 
 Environment overrides:
@@ -477,12 +534,12 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the turn sequence, port con
 
 ```bash
 pnpm typecheck     # tsc --noEmit
-pnpm test          # vitest, 217 tests
+pnpm test          # vitest, 246 tests
 pnpm test:watch
 pnpm doctor
 ```
 
-The test suite covers freshness/TTL logic, the grounding gate, feedback policy, profile/persona and instruction management, creator-profile setup and activation, cron parsing and scheduling, job execution and daemon recovery, Telegram Bot API mapping and bot routing, approval timeouts, OpenAI/Anthropic streaming and tool-call assembly, cloud configuration, CLI parsing, the shared TUI command registry, context budgeting, capability file storage and approval, authored-tool execution and validation, idle authoring gates, the full agent loop (with fake models and tools), tool policy, and the SQLite repositories.
+The test suite covers freshness/TTL logic, the grounding gate, feedback policy, profile/persona and instruction management, creator-profile setup and activation, cron parsing and scheduling, job execution and daemon recovery, Telegram Bot API mapping and bot routing, approval timeouts, OpenAI/Anthropic streaming and tool-call assembly, cloud configuration, CLI parsing, the shared TUI command registry, session listing/rename/export, terminal width and Markdown helpers, workspace router state, context budgeting, capability file storage and approval, authored-tool execution and validation, idle authoring gates, the full agent loop (with fake models and tools), tool policy, and the SQLite repositories.
 
 ## Status and roadmap
 
@@ -496,6 +553,7 @@ Working today:
 - Web search and page reading with fallbacks
 - File, shell, memory, and time tools with an approval policy
 - Ink TUI and one-shot CLI
+- Full-screen workspace with seven views, a focus system, Markdown transcript, session browser, memory explorer, jobs and capability dashboards, Studio profiles, and live stats
 - Always-on daemon with cron jobs, safe unattended approvals, and run history
 - Telegram DMs with per-chat sessions, inline approvals, and the same memory and feedback loop
 - Optional cloud models: OpenAI-compatible APIs and native Anthropic, defaulting back to Ollama

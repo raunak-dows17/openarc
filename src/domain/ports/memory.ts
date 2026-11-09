@@ -36,5 +36,7 @@ export interface KnowledgeLedger {
   /** Lower confidence when the user says an answer built on this source was wrong. */
   adjustConfidence(ids: string[], delta: number): Promise<void>;
   stale(now: Date, limit: number): Promise<KnowledgeEntry[]>;
+  /** Recent non-superseded entries for the memory explorer. */
+  list(limit: number): Promise<KnowledgeEntry[]>;
   stats(): Promise<{ count: number; fresh: number; stale: number }>;
 }

@@ -123,6 +123,110 @@ describe("sqlite persistence", () => {
     expect(messages[1]?.toolName).toBe("fs_read");
   });
 
+  it("lists sessions with counts and an auto-title from the first user message", async () => {
+    const sessions = new SqliteSessionStore(db);
+    const first = sessions.newSessionId();
+    await sessions.appendMessage(first, {
+      id: "a1",
+      role: "user",
+      content: "How do I index a SQLite table?",
+      createdAt: NOW,
+    });
+    await sessions.appendMessage(first, {
+      id: "a2",
+      role: "assistant",
+      content: "Use CREATE INDEX.",
+      createdAt: new Date(NOW.getTime() + 1000),
+    });
+
+    const second = sessions.newSessionId();
+    await sessions.appendMessage(second, {
+      id: "b1",
+      role: "user",
+      content: "Summarize the release notes",
+      createdAt: new Date(NOW.getTime() + 2000),
+    });
+
+    const stamp = (ms: number) => new Date(NOW.getTime() + ms).toISOString();
+    db.raw.prepare("UPDATE sessions SET updated_at = ? WHERE id = ?").run(stamp(1000), first);
+    db.raw.prepare("UPDATE sessions SET updated_at = ? WHERE id = ?").run(stamp(2000), second);
+
+    const listed = await sessions.listSessions(10);
+    expect(listed.map((session) => session.id)).toEqual([second, first]);
+    expect(listed[0]?.title).toBe("Summarize the release notes");
+    expect(listed[0]?.messageCount).toBe(1);
+    expect(listed[1]?.messageCount).toBe(2);
+    expect(listed[0]?.updatedAt.getTime()).toBeGreaterThan(listed[1]?.updatedAt.getTime() ?? 0);
+  });
+
+  it("renames a session without letting auto-title overwrite it", async () => {
+    const sessions = new SqliteSessionStore(db);
+    const id = sessions.newSessionId();
+    await sessions.appendMessage(id, {
+      id: "c1",
+      role: "user",
+      content: "first message becomes the title",
+      createdAt: NOW,
+    });
+
+    await sessions.renameSession(id, "  Renamed   session  ");
+    let [summary] = await sessions.listSessions(1);
+    expect(summary?.title).toBe("Renamed session");
+
+    await sessions.appendMessage(id, {
+      id: "c2",
+      role: "user",
+      content: "a later message must not replace the rename",
+      createdAt: new Date(NOW.getTime() + 1000),
+    });
+    [summary] = await sessions.listSessions(1);
+    expect(summary?.title).toBe("Renamed session");
+  });
+
+  it("deletes a session with its messages, events, and channel bindings", async () => {
+    const sessions = new SqliteSessionStore(db);
+    const id = sessions.newSessionId();
+    await sessions.appendMessage(id, {
+      id: "d1",
+      role: "user",
+      content: "hello",
+      createdAt: NOW,
+    });
+    await sessions.setSessionForChannel("telegram", "7", id, NOW);
+    await sessions.deleteSession(id);
+
+    expect(await sessions.listMessages(id)).toEqual([]);
+    expect(await sessions.sessionForChannel("telegram", "7")).toBeUndefined();
+    expect(await sessions.listSessions(10)).toEqual([]);
+    const events = db.raw
+      .prepare("SELECT COUNT(*) AS count FROM events WHERE session_id = ?")
+      .get(id) as { count: number };
+    expect(events.count).toBe(0);
+  });
+
+  it("lists full message history in order", async () => {
+    const sessions = new SqliteSessionStore(db);
+    const id = sessions.newSessionId();
+    for (let index = 0; index < 5; index += 1) {
+      await sessions.appendMessage(id, {
+        id: `m${index}`,
+        role: index % 2 === 0 ? "user" : "assistant",
+        content: `message ${index}`,
+        createdAt: new Date(NOW.getTime() + index * 1000),
+      });
+    }
+
+    const messages = await sessions.listMessages(id);
+    expect(messages.map((message) => message.content)).toEqual([
+      "message 0",
+      "message 1",
+      "message 2",
+      "message 3",
+      "message 4",
+    ]);
+    expect(await sessions.listMessages(id, 2)).toHaveLength(2);
+  });
+
   it("saves memories and finds them with full-text search", async () => {
     const store = new SqliteMemoryStore(db);
     const target = memory();
@@ -183,6 +287,19 @@ describe("sqlite persistence", () => {
     expect(stats.count).toBe(2);
     expect(stats.fresh).toBe(1);
     expect(stats.stale).toBe(1);
+  });
+
+  it("lists recent non-superseded knowledge for the memory explorer", async () => {
+    const ledger = new SqliteKnowledgeLedger(db);
+    const first = knowledge({ claim: "First claim.", verifiedAt: new Date(NOW.getTime() - 1000) });
+    const second = knowledge({ claim: "Second claim.", verifiedAt: NOW });
+    await ledger.upsert(first);
+    await ledger.upsert(second);
+    await ledger.supersede(first.id, second.id);
+
+    const listed = await ledger.list(10);
+    expect(listed.map((entry) => entry.id)).toEqual([second.id]);
+    expect((await ledger.list(10))[0]?.claim).toBe("Second claim.");
   });
 
   it("finds knowledge by full-text search and marks superseded entries dead", async () => {

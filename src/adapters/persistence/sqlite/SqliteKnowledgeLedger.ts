@@ -166,8 +166,16 @@ export class SqliteKnowledgeLedger implements KnowledgeLedger {
     for (const id of new Set(ids)) statement.run(delta, id);
   }
 
-  async stale(now: Date, limit: number): Promise<KnowledgeEntry[]> {
+  async list(limit: number): Promise<KnowledgeEntry[]> {
     const rows = this.db.raw
+      .prepare(
+        "SELECT * FROM knowledge WHERE superseded_by IS NULL ORDER BY verified_at DESC LIMIT ?",
+      )
+      .all(limit) as unknown as KnowledgeRow[];
+    return rows.map(toEntry);
+  }
+
+  async stale(now: Date, limit: number): Promise<KnowledgeEntry[]> {    const rows = this.db.raw
       .prepare(
         "SELECT * FROM knowledge WHERE superseded_by IS NULL ORDER BY verified_at ASC LIMIT ?",
       )

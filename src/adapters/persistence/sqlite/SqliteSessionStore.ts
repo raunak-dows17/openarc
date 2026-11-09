@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Message, Role, ToolCall } from "../../../domain/entities";
+import type { SessionSummary } from "../../../domain/entities";
 import type { SessionStore, TraceStore } from "../../../domain/ports/platform";
 import type { Database } from "./Database";
 import { mkdir, appendFile } from "node:fs/promises";
@@ -43,6 +44,71 @@ export class SqliteSessionStore implements SessionStore {
         message.toolName ?? null,
         message.createdAt.toISOString(),
       );
+
+    // The first user line becomes the session title, unless it was renamed.
+    if (message.role === "user") {
+      const title = message.content.replace(/\s+/g, " ").trim().slice(0, 72);
+      if (title) {
+        this.db.raw
+          .prepare(
+            `UPDATE sessions SET title = ?
+             WHERE id = ? AND (title IS NULL OR title = '')`,
+          )
+          .run(title, sessionId);
+      }
+    }
+  }
+
+  async listSessions(limit: number): Promise<SessionSummary[]> {
+    const rows = this.db.raw
+      .prepare(
+        `SELECT s.id, s.title, s.created_at, s.updated_at,
+                COUNT(m.id) AS message_count
+         FROM sessions s
+         LEFT JOIN messages m ON m.session_id = s.id
+         GROUP BY s.id
+         ORDER BY s.updated_at DESC
+         LIMIT ?`,
+      )
+      .all(limit) as unknown as Array<{
+      id: string;
+      title: string | null;
+      created_at: string;
+      updated_at: string;
+      message_count: number;
+    }>;
+
+    return rows.map((row) => ({
+      id: row.id,
+      ...(row.title ? { title: row.title } : {}),
+      messageCount: row.message_count,
+      createdAt: new Date(row.created_at),
+      updatedAt: new Date(row.updated_at),
+    }));
+  }
+
+  async listMessages(sessionId: string, limit = 500): Promise<Message[]> {
+    const rows = this.db.raw
+      .prepare(
+        `SELECT id, role, content, tool_calls, tool_name, created_at
+         FROM messages WHERE session_id = ? ORDER BY created_at ASC, rowid ASC LIMIT ?`,
+      )
+      .all(sessionId, limit) as unknown as MessageRow[];
+    return rows.map((row) => this.toMessage(row));
+  }
+
+  async renameSession(sessionId: string, title: string): Promise<void> {
+    const clean = title.replace(/\s+/g, " ").trim().slice(0, 120);
+    this.db.raw
+      .prepare("UPDATE sessions SET title = ?, updated_at = ? WHERE id = ?")
+      .run(clean || null, new Date().toISOString(), sessionId);
+  }
+
+  async deleteSession(sessionId: string): Promise<void> {
+    this.db.raw.prepare("DELETE FROM messages WHERE session_id = ?").run(sessionId);
+    this.db.raw.prepare("DELETE FROM sessions WHERE id = ?").run(sessionId);
+    this.db.raw.prepare("DELETE FROM events WHERE session_id = ?").run(sessionId);
+    this.db.raw.prepare("DELETE FROM channel_sessions WHERE session_id = ?").run(sessionId);
   }
 
   async recentMessages(sessionId: string, limit: number): Promise<Message[]> {
