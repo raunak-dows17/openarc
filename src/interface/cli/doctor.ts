@@ -25,6 +25,27 @@ export async function runDoctor(options: { model?: string } = {}): Promise<numbe
 
   lines.push(heading("system"));
   lines.push(row("machine", `${hardware.cpuModel} · ${bytes(hardware.totalRamBytes)} · ${hardware.platform} ${hardware.arch}`));
+  if (hardware.freeRamBytes !== undefined) {
+    lines.push(
+      row(
+        "memory",
+        `${bytes(hardware.freeRamBytes)} free of ${bytes(hardware.totalRamBytes)} · ${hardware.cores} cores`,
+      ),
+    );
+  }
+  if (hardware.gpuModel) {
+    const memory = hardware.unifiedMemory
+      ? "unified memory"
+      : hardware.gpuVramBytes
+        ? `${bytes(hardware.gpuVramBytes)} VRAM`
+        : "VRAM unknown";
+    lines.push(row("gpu", `${hardware.gpuModel} · ${memory}`));
+  }
+  if (hardware.diskFreeBytes !== undefined && hardware.diskTotalBytes !== undefined) {
+    lines.push(
+      row("disk", `${bytes(hardware.diskFreeBytes)} free of ${bytes(hardware.diskTotalBytes)}`),
+    );
+  }
   lines.push(row("node", process.version));
   lines.push(row("home", config.paths.home));
 

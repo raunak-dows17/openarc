@@ -2,6 +2,7 @@ import type {
   AgentProfile,
   AuthoredTool,
   CapabilityStatus,
+  CreatorProfile,
   FeedbackRating,
   InstructionScope,
   InstructionSet,
@@ -70,6 +71,15 @@ export interface ProfileStore {
   savePersona(persona: Persona): Promise<void>;
   deletePersona(id: string): Promise<void>;
   setActivePersona(personaId: string, at: Date): Promise<void>;
+}
+
+/** Creator profiles live in SQLite; the active profile is the Studio's context. */
+export interface CreatorProfileStore {
+  list(): Promise<CreatorProfile[]>;
+  active(): Promise<CreatorProfile | undefined>;
+  save(profile: CreatorProfile): Promise<void>;
+  setActive(id: string, at: Date): Promise<void>;
+  delete(id: string): Promise<void>;
 }
 
 export interface InstructionStore {

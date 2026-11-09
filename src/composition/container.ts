@@ -13,6 +13,7 @@ import { SqliteMemoryStore } from "../adapters/persistence/sqlite/SqliteMemorySt
 import { SqliteInstructionStore } from "../adapters/persistence/sqlite/SqliteInstructionStore";
 import { SqliteJobStore } from "../adapters/persistence/sqlite/SqliteJobStore";
 import { SqliteProfileStore } from "../adapters/persistence/sqlite/SqliteProfileStore";
+import { SqliteCreatorProfileStore } from "../adapters/persistence/sqlite/SqliteCreatorProfileStore";
 import { SqliteSessionStore, SqliteTraceStore } from "../adapters/persistence/sqlite/SqliteSessionStore";
 import { FileAuthoringStore } from "../adapters/persistence/files/FileAuthoringStore";
 import {
@@ -33,6 +34,7 @@ import { InMemoryToolbox } from "../application/tools/InMemoryToolbox";
 import { HandleUserMessage, type AgentDeps } from "../application/use-cases/chat/HandleUserMessage";
 import { RecordFeedback } from "../application/use-cases/learning/RecordFeedback";
 import { ManageProfile } from "../application/use-cases/profile/ManageProfile";
+import { ManageCreatorProfiles } from "../application/use-cases/studio/ManageCreatorProfiles";
 import { ManageInstructions } from "../application/use-cases/instructions/ManageInstructions";
 import { ManageJobs } from "../application/use-cases/jobs/ManageJobs";
 import { RunJob } from "../application/use-cases/jobs/RunJob";
@@ -96,6 +98,7 @@ export interface OpenArc {
   learning: SqliteLearningStore;
   feedback: RecordFeedback;
   profiles: ManageProfile;
+  creatorProfiles: ManageCreatorProfiles;
   instructions: ManageInstructions;
   authoring: ManageCapabilities;
   author: AuthorCapability;
@@ -130,6 +133,7 @@ export async function createContainer(options: ContainerOptions = {}): Promise<O
   const storage = new SqliteTraceStore(db, config.paths.traces);
   const learning = new SqliteLearningStore(db);
   const profileStore = new SqliteProfileStore(db);
+  const creatorProfileStore = new SqliteCreatorProfileStore(db);
   const instructionStore = new SqliteInstructionStore(db);
   const jobStore = new SqliteJobStore(db);
   const authoringStore = new FileAuthoringStore(config.paths);
@@ -236,6 +240,11 @@ export async function createContainer(options: ContainerOptions = {}): Promise<O
       deps.profile = profile;
     },
   });
+  const creatorProfiles = new ManageCreatorProfiles({
+    profiles: creatorProfileStore,
+    memory,
+    clock,
+  });
   const instructions = new ManageInstructions({ instructions: instructionStore, clock });
   const jobs = new ManageJobs({ jobs: jobStore, clock });
   const runJob = new RunJob({ jobs: jobStore, agent, sessions, clock });
@@ -276,6 +285,7 @@ export async function createContainer(options: ContainerOptions = {}): Promise<O
     learning,
     feedback,
     profiles,
+    creatorProfiles,
     instructions,
     authoring: capabilities,
     author,

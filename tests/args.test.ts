@@ -22,10 +22,11 @@ describe("cli arguments", () => {
     });
   });
 
-  it("parses doctor and help", () => {
+  it("parses doctor, help, and logo", () => {
     expect(parseArgs(["doctor"]).command).toBe("doctor");
     expect(parseArgs(["--help"]).command).toBe("help");
     expect(parseArgs(["--version"]).command).toBe("version");
+    expect(parseArgs(["logo"]).command).toBe("logo");
     expect(parseArgs(["telegram"]).command).toBe("telegram");
     expect(parseArgs(["telegram", "--model", "qwen3:8b"])).toMatchObject({
       command: "telegram",

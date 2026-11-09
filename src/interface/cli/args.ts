@@ -14,6 +14,7 @@ export interface CliArgs {
     | "jobs"
     | "job"
     | "telegram"
+    | "logo"
     | "skills"
     | "skill"
     | "tools"
@@ -101,6 +102,12 @@ export function parseArgs(argv: string[]): CliArgs {
         }
         if (arg === "telegram") {
           args.command = "telegram";
+          commandSet = true;
+          index += 1;
+          continue;
+        }
+        if (arg === "logo") {
+          args.command = "logo";
           commandSet = true;
           index += 1;
           continue;

@@ -147,6 +147,27 @@ CREATE TABLE IF NOT EXISTS personas (
   updated_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS creator_profiles (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+  niche TEXT NOT NULL DEFAULT '',
+  audience TEXT NOT NULL DEFAULT '',
+  platforms TEXT NOT NULL DEFAULT '[]',
+  formats TEXT NOT NULL DEFAULT '[]',
+  duration_policy TEXT NOT NULL DEFAULT 'varies by topic',
+  language TEXT NOT NULL DEFAULT '',
+  script_style TEXT NOT NULL DEFAULT '',
+  tone TEXT NOT NULL DEFAULT '',
+  visual_style TEXT NOT NULL DEFAULT '',
+  competitors TEXT NOT NULL DEFAULT '[]',
+  editor TEXT NOT NULL DEFAULT '',
+  notes TEXT NOT NULL DEFAULT '',
+  active INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_creator_profiles_active ON creator_profiles(active, updated_at);
+
 CREATE TABLE IF NOT EXISTS jobs (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL COLLATE NOCASE UNIQUE,

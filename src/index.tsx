@@ -6,6 +6,7 @@ import { App } from "./interface/cli/App";
 import { parseArgs } from "./interface/cli/args";
 import { runDoctor } from "./interface/cli/doctor";
 import { printError, printHelp } from "./interface/cli/help";
+import { printLogo } from "./interface/cli/brand";
 import { runOneShot } from "./interface/cli/oneShot";
 import { runTelegram } from "./interface/cli/telegram";
 import {
@@ -32,6 +33,10 @@ async function main(): Promise<void> {
   }
   if (args.command === "version") {
     console.log(VERSION);
+    return;
+  }
+  if (args.command === "logo") {
+    printLogo();
     return;
   }
   if (args.command === "doctor") {

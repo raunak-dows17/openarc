@@ -56,6 +56,7 @@ openarc -p "summarize what changed in Node 26"
 
 ```
 openarc                        start the TUI
+openarc logo                   show the OpenArc reactor mark
 openarc -p "question"          one-shot answer to stdout
 openarc --rate good -s <id>    rate the last turn in a session
 openarc doctor                 diagnose the model, RAM, search, and memory
@@ -72,7 +73,16 @@ openarc skill|tool approve|reject|on|off|rm <name>
 openarc author                 draft one skill or tool now
 ```
 
-Inside the TUI: `/help`, `/model <name>`, `/models`, `/memory`, `/sources`, `/context`, `/good [note]`, `/bad [note]`, `/stats`, `/profile`, `/name <text>`, `/callme <text>`, `/personas`, `/persona`, `/instructions`, `/instruction`, `/jobs`, `/job`, `/skills`, `/skill`, `/tools`, `/tool`, `/author`, `/new`, `/exit`.
+Inside the TUI: `/help`, `/model <name>`, `/models`, `/memory`, `/sources`, `/context`, `/good [note]`, `/bad [note]`, `/stats`, `/profile`, `/name <text>`, `/callme <text>`, `/personas`, `/persona`, `/instructions`, `/instruction`, `/jobs`, `/job`, `/studio`, `/skills`, `/skill`, `/tools`, `/tool`, `/author`, `/new`, `/clear`, `/logo`, `/exit`.
+
+The TUI has a searchable command palette and contextual help, so you do not need to memorise the list:
+
+```
+ctrl+k   command palette          ctrl+g   searchable help
+esc      cancel a turn / close   ↑ / ↓    command history
+```
+
+While a turn is running, the status bar shows the stage, elapsed time, model, context usage, and citations. `esc` aborts the turn. Tool approvals show the reason, permissions, affected path/command/URL, and an edit preview — not raw JSON.
 
 Rate a turn as soon as it finishes to teach openarc. Feedback is applied once per turn, adjusts how strongly the memories and sources behind that answer are recalled, and records which model produced a good answer. A `bad` rating drops the cited sources below the trust line, so the next relevant question re-verifies them on the web instead of repeating the same claim.
 
@@ -425,6 +435,27 @@ Drafts are ordinary files you can read before approving:
 - Approval is always explicit, whether in the TUI, CLI, or Telegram. Rejecting deletes the draft; disabling keeps the file but removes it from the index or toolbox.
 - Skills are re-read per turn, so a newly approved skill is visible immediately in every interface. Authored tools are registered in the process that approved them; other long-running processes (for example the daemon) pick up a new tool on their next start.
 
+## Creator Studio
+
+The Studio is a production copilot for short-form and long-form video. It does not post anywhere: there are no publishing APIs, no browser automation, and no auto-publishing. It drafts and exports, and you keep the final say.
+
+Everything is driven by a **creator profile** in SQLite. Nothing about your niche, language, platforms, or visual style is hard-coded; the agent asks and stores your answers.
+
+```bash
+/studio setup                      # 12-step guided profile wizard
+/studio list                       # the active profile first
+/studio use Science shorts         # switch profiles
+/studio set niche quantum physics  # edit one field on the active profile
+/studio set platforms YouTube Shorts, Instagram Reels
+/studio rm Science shorts
+```
+
+Defaults are only fallbacks and are shown before you accept them: YouTube Shorts + Instagram Reels + YouTube long-form, `shorts` and `long-form`, duration `varies by topic`, language `Hinglish`, script style `Roman Hinglish`, editor `Canva`. Change any of them in the wizard or with `/studio set`.
+
+A concise summary of each profile is also stored as a `preference` memory, so the agent can use it in normal conversation without loading the whole record. The Studio is docs-first: when it needs to know how ElevenLabs, ChatGPT, Google Flow, Canva, CapCut, Premiere Pro, or DaVinci Resolve behaves, it is expected to read current official documentation and cite the version rather than rely on training knowledge.
+
+Media work is local by design: `ffmpeg`/`ffprobe`, a local Whisper model, and a local vision model. ElevenLabs export of a formatted script, settings, and checklist is the default; API audio generation stays opt-in and cost-guarded.
+
 ## Architecture
 
 Strict dependency direction: `domain ← application ← adapters ← composition`. The domain has no imports from Node, React, or SQLite.
@@ -446,12 +477,12 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the turn sequence, port con
 
 ```bash
 pnpm typecheck     # tsc --noEmit
-pnpm test          # vitest, 207 tests
+pnpm test          # vitest, 217 tests
 pnpm test:watch
 pnpm doctor
 ```
 
-The test suite covers freshness/TTL logic, the grounding gate, feedback policy, profile/persona and instruction management, cron parsing and scheduling, job execution and daemon recovery, Telegram Bot API mapping and bot routing, approval timeouts, OpenAI/Anthropic streaming and tool-call assembly, cloud configuration, CLI parsing, context budgeting, capability file storage and approval, authored-tool execution and validation, idle authoring gates, the full agent loop (with fake models and tools), tool policy, and the SQLite repositories.
+The test suite covers freshness/TTL logic, the grounding gate, feedback policy, profile/persona and instruction management, creator-profile setup and activation, cron parsing and scheduling, job execution and daemon recovery, Telegram Bot API mapping and bot routing, approval timeouts, OpenAI/Anthropic streaming and tool-call assembly, cloud configuration, CLI parsing, the shared TUI command registry, context budgeting, capability file storage and approval, authored-tool execution and validation, idle authoring gates, the full agent loop (with fake models and tools), tool policy, and the SQLite repositories.
 
 ## Status and roadmap
 
@@ -469,9 +500,13 @@ Working today:
 - Telegram DMs with per-chat sessions, inline approvals, and the same memory and feedback loop
 - Optional cloud models: OpenAI-compatible APIs and native Anthropic, defaulting back to Ollama
 - Agent-authored skills and declarative tools: drafted during idle time, reviewed as files, only active after explicit approval
+- Creator Studio profiles: a guided setup wizard, multiple profiles, a clear active profile, and a summary kept in memory
 
 Possible next steps:
 
+- Hardware-aware model fit planning and routing for 8 GB machines
+- A coding mode with explicitly registered project roots
+- Studio research, performance analysis, retention scripts, media timing, and edit-guidance pipelines
 - A richer search provider behind the same `SearchProvider` port
 - `sqlite-vec` for larger memory stores
 - More declarative authored-tool kinds, still without generated-code execution

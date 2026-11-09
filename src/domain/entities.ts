@@ -284,10 +284,36 @@ export interface ContextReport {
   toolCount: number;
 }
 
+/** A creator/brand profile for the Studio. No niche or language is hard-coded. */
+export interface CreatorProfile {
+  id: string;
+  name: string;
+  niche: string;
+  audience: string;
+  platforms: string[];
+  formats: string[];
+  durationPolicy: string;
+  language: string;
+  scriptStyle: string;
+  tone: string;
+  visualStyle: string;
+  competitors: string[];
+  editor: string;
+  notes: string;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
 export interface HardwareProfile {
   totalRamBytes: number;
+  freeRamBytes?: number;
   cpuModel: string;
   platform: string;
   arch: string;
   cores: number;
+  gpuModel?: string;
+  gpuVramBytes?: number;
+  unifiedMemory?: boolean;
+  diskFreeBytes?: number;
+  diskTotalBytes?: number;
 }
