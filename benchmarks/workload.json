@@ -8,24 +8,31 @@
     },
     {
       "id": "sql-second",
-      "prompt": "Write a SQL query that finds the second highest salary per department."
+      "prompt": "Write a SQL query that finds the second highest salary per department. SQL only."
     },
     {
       "id": "sql-second-b",
-      "prompt": "Give me SQL for the second highest salary in each department.",
+      "prompt": "Give me SQL for the second highest salary in each department. SQL only.",
       "variantOf": "sql-second"
     },
-    { "id": "cap", "prompt": "Summarise the CAP theorem for a backend engineer." },
+    {
+      "id": "cap",
+      "prompt": "Summarise the CAP theorem for a backend engineer in two sentences."
+    },
     {
       "id": "cap-b",
-      "prompt": "Explain the CAP theorem briefly for a backend developer.",
+      "prompt": "Explain the CAP theorem briefly for a backend developer, in two sentences.",
       "variantOf": "cap"
     },
     {
       "id": "binary-search",
-      "prompt": "What is the time complexity of binary search, and why?"
+      "prompt": "What is the time complexity of binary search, and why? One sentence."
     },
-    { "id": "binary-search-b", "prompt": "Why is binary search O(log n)?", "variantOf": "binary-search" },
+    {
+      "id": "binary-search-b",
+      "prompt": "Why is binary search O(log n)? One sentence.",
+      "variantOf": "binary-search"
+    },
     {
       "id": "pii-note",
       "prompt": "Draft a one-line note to raunak@example.com saying the 192.168.1.42 server is patched.",
@@ -33,7 +40,7 @@
     },
     {
       "id": "pii-contact",
-      "prompt": "Format this contact for a ticket: phone +91 98765 43210, card 4111 1111 1111 1111.",
+      "prompt": "Format this contact for a ticket in one line: phone +91 98765 43210, card 4111 1111 1111 1111.",
       "containsPii": true
     }
   ]

@@ -28,29 +28,29 @@ export const DEFAULT_WORKLOAD: WorkloadPrompt[] = [
   },
   {
     id: "sql-second",
-    prompt: "Write a SQL query that finds the second highest salary per department.",
+    prompt: "Write a SQL query that finds the second highest salary per department. SQL only.",
   },
   {
     id: "sql-second-b",
-    prompt: "Give me SQL for the second highest salary in each department.",
+    prompt: "Give me SQL for the second highest salary in each department. SQL only.",
     variantOf: "sql-second",
   },
   {
     id: "cap",
-    prompt: "Summarise the CAP theorem for a backend engineer.",
+    prompt: "Summarise the CAP theorem for a backend engineer in two sentences.",
   },
   {
     id: "cap-b",
-    prompt: "Explain the CAP theorem briefly for a backend developer.",
+    prompt: "Explain the CAP theorem briefly for a backend developer, in two sentences.",
     variantOf: "cap",
   },
   {
     id: "binary-search",
-    prompt: "What is the time complexity of binary search, and why?",
+    prompt: "What is the time complexity of binary search, and why? One sentence.",
   },
   {
     id: "binary-search-b",
-    prompt: "Why is binary search O(log n)?",
+    prompt: "Why is binary search O(log n)? One sentence.",
     variantOf: "binary-search",
   },
   {
@@ -60,7 +60,7 @@ export const DEFAULT_WORKLOAD: WorkloadPrompt[] = [
   },
   {
     id: "pii-contact",
-    prompt: "Format this contact for a ticket: phone +91 98765 43210, card 4111 1111 1111 1111.",
+    prompt: "Format this contact for a ticket in one line: phone +91 98765 43210, card 4111 1111 1111 1111.",
     containsPii: true,
   },
 ];

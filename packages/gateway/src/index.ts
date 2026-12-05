@@ -12,6 +12,7 @@ interface ParsedArgs {
     url?: string;
     upstream?: string;
     limit?: number;
+    maxTokens?: number;
     write?: boolean;
   };
 }
@@ -32,6 +33,7 @@ function parseArgs(argv: string[]): ParsedArgs {
       else if (name === "write") flags.write = true;
       else if (name === "port") flags.port = Number(value);
       else if (name === "limit") flags.limit = Number(value);
+      else if (name === "max-tokens") flags.maxTokens = Number(value);
       else if (name === "host") flags.host = value;
       else if (name === "upstream") flags.upstream = value;
       else if (name === "since") flags.since = value;

@@ -17,7 +17,9 @@ pnpm openarc bench --model qwen3:8b --write
 | `cold` | Through the gateway with `x-openarc-no-cache: 1`. Proxy, redaction, and ledger overhead with no cache benefit. |
 | `warm` | Through the gateway normally. Cache hits. |
 
-Use `--file benchmarks/workload.json` for a custom workload, `--limit n` for a quicker run, and `--json` for machine-readable output. `--write` saves a timestamped JSON result into `benchmarks/results/`.
+Use `--file benchmarks/workload.json` for a custom workload, `--limit n` for a quicker run, `--max-tokens n` to cap generation length (default 256), and `--json` for machine-readable output. `--write` saves a timestamped JSON result into `benchmarks/results/`.
+
+**Run it alone.** A local model competes with everything else on your machine. During development, a concurrent test run turned 13 s responses into 276 s ones and made the comparison meaningless. Close other work first, and re-run if the numbers look implausible.
 
 ## Workload design
 

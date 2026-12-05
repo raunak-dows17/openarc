@@ -13,6 +13,7 @@ export interface BenchFlags {
   url?: string;
   upstream?: string;
   limit?: number;
+  maxTokens?: number;
   write?: boolean;
   json?: boolean;
 }
@@ -69,6 +70,7 @@ async function callChat(
   model: string,
   prompt: string,
   headers: Record<string, string>,
+  maxTokens: number,
   attempt = 1,
 ): Promise<Sample & { id: string }> {
   const started = Date.now();
@@ -77,7 +79,13 @@ async function callChat(
     response = await fetch(`${baseUrl}/chat/completions`, {
       method: "POST",
       headers: { "content-type": "application/json", ...headers },
-      body: JSON.stringify({ model, messages: [{ role: "user", content: prompt }] }),
+      body: JSON.stringify({
+        model,
+        messages: [{ role: "user", content: prompt }],
+        // Keeps a run predictable on a small machine: without a cap, a reasoning
+        // model can spend minutes on one prompt and swamp the comparison.
+        max_tokens: maxTokens,
+      }),
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
   } catch (error) {
@@ -85,7 +93,7 @@ async function callChat(
     // transport failure, never an HTTP error: those are real answers.
     if (attempt < MAX_ATTEMPTS) {
       await sleep(1000 * attempt);
-      return callChat(baseUrl, model, prompt, headers, attempt + 1);
+      return callChat(baseUrl, model, prompt, headers, maxTokens, attempt + 1);
     }
     throw new Error(`Request failed after ${MAX_ATTEMPTS} attempts: ${describe(error)}`);
   }
@@ -115,10 +123,11 @@ async function runPhase(
   model: string,
   workload: WorkloadPrompt[],
   headers: Record<string, string>,
+  maxTokens: number,
 ): Promise<Phase> {
   const samples: Sample[] = [];
   for (const entry of workload) {
-    const sample = await callChat(baseUrl, model, entry.prompt, headers);
+    const sample = await callChat(baseUrl, model, entry.prompt, headers, maxTokens);
     samples.push({ ...sample, id: entry.id });
     process.stdout.write(style.dim(`  ${name}: ${entry.id} ${sample.latencyMs} ms\n`));
   }
@@ -139,6 +148,7 @@ export async function runBench(flags: BenchFlags): Promise<void> {
     : DEFAULT_WORKLOAD;
   const limited = flags.limit ? workload.slice(0, flags.limit) : workload;
   const upstreamBase = (flags.upstream ?? config.upstreamUrl).replace(/\/+$/, "");
+  const maxTokens = flags.maxTokens && flags.maxTokens > 0 ? flags.maxTokens : 256;
 
   let baseUrl = flags.url;
   let runtime: ReturnType<typeof createRuntime> | undefined;
@@ -161,15 +171,17 @@ export async function runBench(flags: BenchFlags): Promise<void> {
   console.log(heading(`openarc bench · ${model} · ${limited.length} prompts`));
   console.log(row("upstream", upstreamBase));
   console.log(row("gateway", baseUrl));
+  console.log(row("max tokens", String(maxTokens)));
   console.log("");
 
   try {
-    const direct = await runPhase("direct", upstreamBase, model, limited, {});
-    const cold = await runPhase("cold", baseUrl, model, limited, { "x-openarc-no-cache": "1" });
-    const warm = await runPhase("warm", baseUrl, model, limited, {});
+    const direct = await runPhase("direct", upstreamBase, model, limited, {}, maxTokens);
+    const cold = await runPhase("cold", baseUrl, model, limited, { "x-openarc-no-cache": "1" }, maxTokens);
+    const warm = await runPhase("warm", baseUrl, model, limited, {}, maxTokens);
 
     const summary = {
       model,
+      maxTokens,
       prompts: limited.length,
       direct: summarize(direct),
       cold: summarize(cold),
