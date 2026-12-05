@@ -1,29 +1,32 @@
 {
   "name": "openarc",
-  "version": "0.1.0",
-  "description": "A local-first AI agent that runs on Ollama, remembers what it learns, and grounds every answer in fresh evidence.",
+  "version": "2.0.0",
+  "description": "A local AI gateway: one OpenAI-compatible endpoint in front of your models, with a semantic cache, PII redaction, token budgets, and a request ledger.",
   "type": "module",
   "private": true,
   "bin": {
-    "openarc": "./bin/openarc.mjs"
+    "openarc": "./bin/openarc.mjs",
+    "openarc-agent": "./bin/openarc-agent.mjs"
   },
   "engines": {
     "node": ">=22.13"
   },
   "scripts": {
-    "dev": "tsx src/index.tsx",
-    "start": "tsx src/index.tsx",
+    "dev": "tsx packages/gateway/src/index.ts",
+    "start": "tsx packages/gateway/src/index.ts",
+    "agent": "tsx packages/agent/src/index.tsx",
+    "agent:doctor": "tsx packages/agent/src/index.tsx doctor",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
-    "doctor": "tsx src/index.tsx doctor"
+    "test:agent": "vitest run packages/agent",
+    "test:gateway": "vitest run packages/gateway"
   },
   "dependencies": {
     "@mozilla/readability": "^0.6.0",
     "ink": "^8.0.0",
     "ink-text-input": "^6.0.0",
     "linkedom": "^0.18.14",
-    "openarc": "link:",
     "react": "^19.3.1",
     "smol-toml": "^1.9.1",
     "turndown": "^7.2.4",
