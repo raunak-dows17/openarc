@@ -6,7 +6,14 @@ import { printError } from "./cli/style";
 interface ParsedArgs {
   command: string;
   positional: string[];
-  flags: CliFlags & { model?: string; file?: string; url?: string; limit?: number; write?: boolean };
+  flags: CliFlags & {
+    model?: string;
+    file?: string;
+    url?: string;
+    upstream?: string;
+    limit?: number;
+    write?: boolean;
+  };
 }
 
 function parseArgs(argv: string[]): ParsedArgs {
@@ -77,7 +84,8 @@ async function main(): Promise<void> {
 
 main().catch((error: unknown) => {
   const message = error instanceof Error ? error.message : String(error);
+  const cause = error instanceof Error ? (error.cause as Error | undefined) : undefined;
   const hint = error instanceof Error && "hint" in error ? String(error.hint ?? "") : undefined;
-  printError(message, hint || undefined);
+  printError(cause ? `${message} (${cause.message})` : message, hint || undefined);
   process.exitCode = 1;
 });

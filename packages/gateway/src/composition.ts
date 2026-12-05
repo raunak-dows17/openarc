@@ -50,6 +50,7 @@ export function createRuntime(
     overrides.upstream ??
     new OpenAiCompatibleUpstream({
       baseUrl: config.upstreamUrl,
+      retries: config.upstreamRetries,
       ...(config.upstreamKey ? { apiKey: config.upstreamKey } : {}),
     });
 

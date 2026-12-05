@@ -123,6 +123,7 @@ Stated plainly, because a tool that hides its edges is hard to trust:
 - **The cache is per model and per conversation shape.** A system prompt change is a different key.
 - **Reasoning traces are not cached**, only the answer. A cached reply has no reasoning field.
 - **There is no authentication.** Bind to `127.0.0.1` (the default) or put it behind something that authenticates.
+- **Only OpenAI-shaped upstreams.** Ollama, OpenAI, OpenRouter, vLLM, and llama.cpp's server all work. Anthropic's native API does not — reach it through an OpenAI-compatible route if you need it.
 - **Semantic hits can be wrong.** The threshold is tunable; `x-openarc-no-cache` is the escape hatch.
 - **The ledger and cache are local SQLite files, in plaintext.** Redaction protects the prompt on its way to the model, not the copy stored in `~/.openarc/gateway.db`. Treat that file like any other database.
 

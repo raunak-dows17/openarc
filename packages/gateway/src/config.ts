@@ -8,6 +8,7 @@ export interface GatewayConfig {
   host: string;
   upstreamUrl: string;
   upstreamKey: string;
+  upstreamRetries: number;
   cache: {
     enabled: boolean;
     ttlSeconds: number;
@@ -63,6 +64,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): GatewayConfig 
     host: env["OPENARC_GATEWAY_HOST"]?.trim() || "127.0.0.1",
     upstreamUrl,
     upstreamKey: env["OPENARC_UPSTREAM_KEY"]?.trim() ?? "",
+    upstreamRetries: number(env["OPENARC_UPSTREAM_RETRIES"], 1),
     cache: {
       enabled: flag(env["OPENARC_CACHE"], true),
       ttlSeconds: number(env["OPENARC_CACHE_TTL_SECONDS"], 3600),

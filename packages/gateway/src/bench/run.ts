@@ -11,6 +11,7 @@ export interface BenchFlags {
   model?: string;
   file?: string;
   url?: string;
+  upstream?: string;
   limit?: number;
   write?: boolean;
   json?: boolean;
@@ -50,18 +51,45 @@ function summarize(phase: Phase) {
   };
 }
 
+const REQUEST_TIMEOUT_MS = 300_000;
+const MAX_ATTEMPTS = 3;
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function describe(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error);
+  const cause = error instanceof Error ? (error.cause as Error | undefined) : undefined;
+  return cause ? `${message} (${cause.message})` : message;
+}
+
 async function callChat(
   baseUrl: string,
   model: string,
   prompt: string,
   headers: Record<string, string>,
+  attempt = 1,
 ): Promise<Sample & { id: string }> {
   const started = Date.now();
-  const response = await fetch(`${baseUrl}/chat/completions`, {
-    method: "POST",
-    headers: { "content-type": "application/json", ...headers },
-    body: JSON.stringify({ model, messages: [{ role: "user", content: prompt }] }),
-  });
+  let response: Response;
+  try {
+    response = await fetch(`${baseUrl}/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...headers },
+      body: JSON.stringify({ model, messages: [{ role: "user", content: prompt }] }),
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    });
+  } catch (error) {
+    // A local model server drops connections now and then under load. Retry the
+    // transport failure, never an HTTP error: those are real answers.
+    if (attempt < MAX_ATTEMPTS) {
+      await sleep(1000 * attempt);
+      return callChat(baseUrl, model, prompt, headers, attempt + 1);
+    }
+    throw new Error(`Request failed after ${MAX_ATTEMPTS} attempts: ${describe(error)}`);
+  }
+
   const latencyMs = Date.now() - started;
   const body = (await response.json()) as {
     choices?: Array<{ message?: { content?: string } }>;
@@ -110,13 +138,14 @@ export async function runBench(flags: BenchFlags): Promise<void> {
     ? parseWorkload(readFileSync(flags.file, "utf8"))
     : DEFAULT_WORKLOAD;
   const limited = flags.limit ? workload.slice(0, flags.limit) : workload;
+  const upstreamBase = (flags.upstream ?? config.upstreamUrl).replace(/\/+$/, "");
 
   let baseUrl = flags.url;
   let runtime: ReturnType<typeof createRuntime> | undefined;
   let server: ReturnType<typeof createGatewayServer> | undefined;
 
   if (!baseUrl) {
-    runtime = createRuntime({ ...config, database: ":memory:" });
+    runtime = createRuntime({ ...config, database: ":memory:", upstreamUrl: upstreamBase });
     server = createGatewayServer({
       gateway: runtime.gateway,
       ledger: runtime.ledger,
@@ -127,8 +156,6 @@ export async function runBench(flags: BenchFlags): Promise<void> {
     const address = server.address() as AddressInfo;
     baseUrl = `http://127.0.0.1:${address.port}/v1`;
   }
-
-  const upstreamBase = config.upstreamUrl.replace(/\/+$/, "");
 
   console.log("");
   console.log(heading(`openarc bench · ${model} · ${limited.length} prompts`));

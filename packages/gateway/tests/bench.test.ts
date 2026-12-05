@@ -18,13 +18,19 @@ function listen(server: Server): Promise<number> {
   });
 }
 
-async function startStubUpstream(): Promise<string> {
+async function startStubUpstream(options: { dropFirstConnections?: number } = {}): Promise<string> {
+  let drops = options.dropFirstConnections ?? 0;
   upstream = createServer((request, response) => {
     let body = "";
     request.on("data", (chunk) => {
       body += chunk;
     });
     request.on("end", () => {
+      if (drops > 0) {
+        drops -= 1;
+        request.socket.destroy();
+        return;
+      }
       const parsed = JSON.parse(body || "{}") as { model?: string };
       response.setHeader("content-type", "application/json");
       response.end(
@@ -102,6 +108,7 @@ describe("bench", () => {
 
     await runBench({
       model: "stub-model",
+      upstream: upstreamUrl,
       url: `http://127.0.0.1:${port}/v1`,
       limit: 4,
       json: true,
@@ -123,5 +130,41 @@ describe("bench", () => {
     expect(result.warm.cacheHits).toBe(4);
     expect(result.warm.leaked).toBe(0);
     expect(result.tokensAvoided).toBeGreaterThan(0);
+  });
+
+  it("retries a dropped upstream connection instead of failing the run", async () => {
+    const upstreamUrl = await startStubUpstream({ dropFirstConnections: 2 });
+    const config = {
+      ...loadConfig({ OPENARC_HOME: "/tmp/openarc-bench-test" }),
+      database: ":memory:",
+      upstreamUrl,
+    };
+    runtime = createRuntime(config, { embedder: new FakeEmbedder({}, false) });
+    gateway = createGatewayServer({
+      gateway: runtime.gateway,
+      ledger: runtime.ledger,
+      upstream: runtime.upstream,
+      cacheStats: () => runtime!.cacheStore.stats(new Date()),
+    });
+    const port = await listen(gateway);
+
+    const logs: string[] = [];
+    vi.spyOn(console, "log").mockImplementation((...args: unknown[]) => {
+      logs.push(args.map(String).join(" "));
+    });
+    vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+
+    await runBench({
+      model: "stub-model",
+      upstream: upstreamUrl,
+      url: `http://127.0.0.1:${port}/v1`,
+      limit: 2,
+      json: true,
+    });
+
+    const json = logs.map((line) => line.trim()).find((line) => line.startsWith("{"));
+    const result = JSON.parse(json!) as { direct: { requests: number }; warm: { cacheHits: number } };
+    expect(result.direct.requests).toBe(2);
+    expect(result.warm.cacheHits).toBe(2);
   });
 });

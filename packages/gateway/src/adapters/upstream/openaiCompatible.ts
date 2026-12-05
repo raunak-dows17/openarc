@@ -6,6 +6,8 @@ export interface OpenAiCompatibleOptions {
   apiKey?: string;
   name?: string;
   timeoutMs?: number;
+  /** Extra attempts after a transport failure. Default 1. */
+  retries?: number;
 }
 
 const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "::1", "0.0.0.0", "[::1]"]);
@@ -43,27 +45,33 @@ export class OpenAiCompatibleUpstream implements UpstreamClient {
 
     const timeout = AbortSignal.timeout(this.options.timeoutMs ?? 600_000);
     const signal = request.signal ? AbortSignal.any([request.signal, timeout]) : timeout;
+    const attempts = Math.max(1, (this.options.retries ?? 1) + 1);
 
-    let response: Response;
-    try {
-      response = await fetch(url, {
-        method: request.body ? "POST" : "GET",
-        headers,
-        ...(request.body ? { body: JSON.stringify(request.body) } : {}),
-        signal,
-      });
-    } catch (error) {
-      throw new UpstreamError(
-        `Could not reach the model server at ${this.baseUrl}.`,
-        502,
-        "Start it with `ollama serve`, or set OPENARC_UPSTREAM_URL.",
-        { cause: error },
-      );
+    let lastError: unknown;
+    for (let attempt = 1; attempt <= attempts; attempt += 1) {
+      try {
+        const response = await fetch(url, {
+          method: request.body ? "POST" : "GET",
+          headers,
+          ...(request.body ? { body: JSON.stringify(request.body) } : {}),
+          signal,
+        });
+        const responseHeaders: Record<string, string> = {};
+        for (const [key, value] of response.headers) responseHeaders[key.toLowerCase()] = value;
+        return { status: response.status, headers: responseHeaders, body: response.body };
+      } catch (error) {
+        lastError = error;
+        // A client cancellation is final; a dropped socket is worth one more try.
+        if (request.signal?.aborted || attempt === attempts) break;
+        await new Promise((resolve) => setTimeout(resolve, 250 * attempt));
+      }
     }
 
-    const responseHeaders: Record<string, string> = {};
-    for (const [key, value] of response.headers) responseHeaders[key.toLowerCase()] = value;
-
-    return { status: response.status, headers: responseHeaders, body: response.body };
+    throw new UpstreamError(
+      `Could not reach the model server at ${this.baseUrl}.`,
+      502,
+      "Start it with `ollama serve`, or set OPENARC_UPSTREAM_URL.",
+      { cause: lastError },
+    );
   }
 }
