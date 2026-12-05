@@ -1,0 +1,40 @@
+{
+  "prompts": [
+    { "id": "tcp-udp", "prompt": "Explain the difference between TCP and UDP in two sentences." },
+    {
+      "id": "tcp-udp-b",
+      "prompt": "In two sentences, how do TCP and UDP differ?",
+      "variantOf": "tcp-udp"
+    },
+    {
+      "id": "sql-second",
+      "prompt": "Write a SQL query that finds the second highest salary per department."
+    },
+    {
+      "id": "sql-second-b",
+      "prompt": "Give me SQL for the second highest salary in each department.",
+      "variantOf": "sql-second"
+    },
+    { "id": "cap", "prompt": "Summarise the CAP theorem for a backend engineer." },
+    {
+      "id": "cap-b",
+      "prompt": "Explain the CAP theorem briefly for a backend developer.",
+      "variantOf": "cap"
+    },
+    {
+      "id": "binary-search",
+      "prompt": "What is the time complexity of binary search, and why?"
+    },
+    { "id": "binary-search-b", "prompt": "Why is binary search O(log n)?", "variantOf": "binary-search" },
+    {
+      "id": "pii-note",
+      "prompt": "Draft a one-line note to raunak@example.com saying the 192.168.1.42 server is patched.",
+      "containsPii": true
+    },
+    {
+      "id": "pii-contact",
+      "prompt": "Format this contact for a ticket: phone +91 98765 43210, card 4111 1111 1111 1111.",
+      "containsPii": true
+    }
+  ]
+}

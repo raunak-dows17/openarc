@@ -12,8 +12,10 @@
     "node": ">=22.13"
   },
   "scripts": {
+    "openarc": "tsx packages/gateway/src/index.ts",
     "dev": "tsx packages/gateway/src/index.ts",
-    "start": "tsx packages/gateway/src/index.ts",
+    "start": "tsx packages/gateway/src/index.ts serve",
+    "bench": "tsx packages/gateway/src/index.ts bench",
     "agent": "tsx packages/agent/src/index.tsx",
     "agent:doctor": "tsx packages/agent/src/index.tsx doctor",
     "typecheck": "tsc --noEmit",

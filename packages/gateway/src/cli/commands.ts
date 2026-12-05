@@ -222,6 +222,7 @@ export function printHelp(): void {
     "  openarc status [--since 24h] [--project name] [--json]",
     "  openarc cache [stats|clear|prune]",
     '  openarc redact "<text>"',
+    "  openarc bench [--model qwen3:8b] [--file workload.json] [--limit n] [--write]",
     "  openarc version",
     "",
     heading("environment"),

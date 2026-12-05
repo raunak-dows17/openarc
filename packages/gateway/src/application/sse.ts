@@ -13,7 +13,8 @@ export async function* readSse(stream: ReadableStream<Uint8Array>): AsyncGenerat
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
-      buffer += decoder.decode(value, { stream: true });
+      // Some servers frame with CRLF; normalise so "\n\n" is the only boundary.
+      buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
       let boundary = buffer.indexOf("\n\n");
       while (boundary !== -1) {
         const raw = buffer.slice(0, boundary);
@@ -62,7 +63,11 @@ export function replayStream(
       created,
       model,
       choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
-      usage,
+      usage: {
+        prompt_tokens: usage.promptTokens,
+        completion_tokens: usage.completionTokens,
+        total_tokens: usage.totalTokens,
+      },
     },
     SSE_DONE,
   ];
