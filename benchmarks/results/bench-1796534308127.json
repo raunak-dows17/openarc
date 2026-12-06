@@ -1,0 +1,62 @@
+{
+  "model": "qwen3:8b",
+  "maxTokens": 256,
+  "reasoningEffort": "none",
+  "prompts": 10,
+  "direct": {
+    "requests": 10,
+    "p50Ms": 2582,
+    "p95Ms": 14581,
+    "totalTokens": 1041,
+    "cacheHits": 0,
+    "avgSimilarity": null,
+    "redacted": 0,
+    "leaked": 0,
+    "emptyAnswers": 0,
+    "errors": 0
+  },
+  "cold": {
+    "requests": 10,
+    "p50Ms": 2237,
+    "p95Ms": 13951,
+    "totalTokens": 976,
+    "cacheHits": 0,
+    "avgSimilarity": null,
+    "redacted": 4,
+    "leaked": 0,
+    "emptyAnswers": 0,
+    "errors": 0
+  },
+  "warm": {
+    "requests": 10,
+    "p50Ms": 2,
+    "p95Ms": 3,
+    "totalTokens": 0,
+    "cacheHits": 10,
+    "avgSimilarity": 1,
+    "redacted": 0,
+    "leaked": 0,
+    "emptyAnswers": 0,
+    "errors": 0
+  },
+  "semantic": {
+    "requests": 4,
+    "p50Ms": 17,
+    "p95Ms": 21,
+    "totalTokens": 0,
+    "cacheHits": 4,
+    "avgSimilarity": 0.9541,
+    "redacted": 0,
+    "leaked": 0,
+    "emptyAnswers": 0,
+    "errors": 0
+  },
+  "failures": {
+    "direct": [],
+    "cold": [],
+    "warm": [],
+    "semantic": []
+  },
+  "speedup": 1118.5,
+  "tokensAvoided": 976
+}

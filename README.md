@@ -25,9 +25,25 @@ openarc sits in the middle and fixes all three without changing how you work.
 
 ## Measured
 
-<!--RESULTS-->
+Apple M4 (16 GB), macOS, Node 26.5.0, Ollama 0.21.2, `qwen3:8b` with `reasoning_effort: none`, 6 Dec 2026. Ten prompts, plus four reworded questions the cache had never seen.
 
-Reproduce it yourself: `openarc bench --model qwen3:8b` (needs `ollama serve` running).
+| Phase | Requests | p50 | p95 | Tokens spent | Cache |
+| --- | --- | --- | --- | --- | --- |
+| direct to Ollama | 10 | 2,582 ms | 14,581 ms | 1,041 | — |
+| through the gateway, cold | 10 | 2,237 ms | 13,951 ms | 976 | 0 hits |
+| through the gateway, repeated | 10 | **2 ms** | 3 ms | 0 | 10/10 exact |
+| through the gateway, reworded | 4 | **17 ms** | 21 ms | 0 | 4/4 semantic |
+
+- **A repeat is ~1,100× faster at p50** (2,237 ms → 2 ms) and spends no tokens.
+- **A reworded question is ~130× faster** (2,237 ms → 17 ms), matched at a mean cosine similarity of **0.954**.
+- **976 tokens avoided** across the repeated phase, with **4 redactions and 0 placeholder leaks**.
+- **The proxy is not the bottleneck.** Cold p50 is within 15% of direct, and the two swap places between runs — a 2-second generation swamps any overhead the gateway adds.
+
+The numbers are from `benchmarks/results/bench-1796534308127.json`. Token counts differ slightly between phases because generation length is not deterministic. Local inference costs no money, so "tokens avoided" measures compute and latency, not dollars.
+
+Semantic matching is deliberately conservative: "Compare TCP and UDP in two sentences" scores **0.922** against the stored prompt and does **not** hit, because the threshold is 0.93. A miss costs one model call; a wrong hit costs correctness.
+
+Reproduce it yourself: `openarc bench --model qwen3:8b --reasoning-effort none` (needs `ollama serve` running).
 
 ## 60-second demo
 
@@ -122,6 +138,7 @@ Stated plainly, because a tool that hides its edges is hard to trust:
 - **Redaction is pattern-based.** Emails, phone numbers, payment cards (Luhn-checked), IPs, IBANs, Indian PAN and 12-digit national IDs, and known API-key formats are detected. **Names and street addresses are not** — that needs a model, and a wrong guess corrupts your prompt.
 - **The cache is per model and per conversation shape.** A system prompt change is a different key.
 - **Reasoning traces are not cached**, only the answer. A cached reply has no reasoning field.
+- **An empty answer is never cached.** A reasoning model can spend its whole token budget thinking and return no `content`; replaying that would be worse than a miss. openarc warns on stderr instead of silently filling nothing — raise `max_tokens` or send `reasoning_effort: "none"`.
 - **There is no authentication.** Bind to `127.0.0.1` (the default) or put it behind something that authenticates.
 - **Only OpenAI-shaped upstreams.** Ollama, OpenAI, OpenRouter, vLLM, and llama.cpp's server all work. Anthropic's native API does not — reach it through an OpenAI-compatible route if you need it.
 - **Semantic hits can be wrong.** The threshold is tunable; `x-openarc-no-cache` is the escape hatch.
