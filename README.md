@@ -55,7 +55,8 @@ openarc serve
 curl -s localhost:8787/v1/chat/completions \
   -H 'content-type: application/json' \
   -H 'x-openarc-project: demo' \
-  -d '{"model":"qwen3:8b","messages":[{"role":"user",
+  -d '{"model":"qwen3:8b","max_tokens":256,"reasoning_effort":"none",
+       "messages":[{"role":"user",
        "content":"Draft a note to raunak@example.com about the 192.168.1.42 server."}]}' \
   | jq -r '.choices[0].message.content'
 
@@ -65,12 +66,16 @@ openarc redact "email raunak@example.com about 192.168.1.42"
 # ask again: milliseconds, no model call
 curl -s -D- -o/dev/null localhost:8787/v1/chat/completions \
   -H 'content-type: application/json' \
-  -d '{"model":"qwen3:8b","messages":[{"role":"user",
+  -H 'x-openarc-project: demo' \
+  -d '{"model":"qwen3:8b","max_tokens":256,"reasoning_effort":"none",
+       "messages":[{"role":"user",
        "content":"Draft a note to raunak@example.com about the 192.168.1.42 server."}]}' \
   | grep -i x-openarc
 
 openarc status
 ```
+
+`reasoning_effort: "none"` is there because qwen3 is a thinking model: without it, a small `max_tokens` is spent on the chain of thought and the answer comes back empty. Drop it for models that do not reason, or raise `max_tokens` if you want the thinking.
 
 Every response carries `x-openarc-cache`, `x-openarc-cache-kind`, `x-openarc-redacted`, and `x-openarc-latency-ms`, so the effect is visible without reading logs.
 
