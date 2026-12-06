@@ -37,7 +37,7 @@ Apple M4 (16 GB), macOS, Node 26.5.0, Ollama 0.21.2, `qwen3:8b` with `reasoning_
 - **A repeat is ~1,100× faster at p50** (2,237 ms → 2 ms) and spends no tokens.
 - **A reworded question is ~130× faster** (2,237 ms → 17 ms), matched at a mean cosine similarity of **0.954**.
 - **976 tokens avoided** across the repeated phase, with **4 redactions and 0 placeholder leaks**.
-- **The proxy is not the bottleneck.** Cold p50 is within 15% of direct, and the two swap places between runs — a 2-second generation swamps any overhead the gateway adds.
+- **The proxy is not the bottleneck.** Cold p50 lands 13% *below* direct, which is an ordering artifact: the cold phase runs after direct, so Ollama's prompt cache is already warm. Either way the gap is small next to a two-second generation.
 
 The numbers are from `benchmarks/results/bench-1796534308127.json`. Token counts differ slightly between phases because generation length is not deterministic. Local inference costs no money, so "tokens avoided" measures compute and latency, not dollars.
 
