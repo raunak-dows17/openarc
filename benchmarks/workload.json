@@ -42,6 +42,30 @@
       "id": "pii-contact",
       "prompt": "Format this contact for a ticket in one line: phone +91 98765 43210, card 4111 1111 1111 1111.",
       "containsPii": true
+    },
+    {
+      "id": "tcp-udp-probe",
+      "prompt": "TCP vs UDP: explain the difference briefly.",
+      "variantOf": "tcp-udp",
+      "probe": true
+    },
+    {
+      "id": "sql-second-probe",
+      "prompt": "SQL only: how do I select the second highest salary per department?",
+      "variantOf": "sql-second",
+      "probe": true
+    },
+    {
+      "id": "cap-probe",
+      "prompt": "Explain the CAP theorem to a backend developer in two sentences.",
+      "variantOf": "cap",
+      "probe": true
+    },
+    {
+      "id": "binary-search-probe",
+      "prompt": "State binary search's time complexity and the reason, in one sentence.",
+      "variantOf": "binary-search",
+      "probe": true
     }
   ]
 }

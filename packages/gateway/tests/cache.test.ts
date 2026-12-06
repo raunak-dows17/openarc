@@ -6,7 +6,10 @@ import { sha256 } from "../src/composition";
 import { promptKey } from "../src/domain/prompt";
 import { FakeEmbedder, FixedClock, chatRequest } from "./helpers/fakes";
 
-function setup(options: Partial<{ enabled: boolean; ttlSeconds: number; threshold: number }> = {}) {
+function setup(
+  options: Partial<{ enabled: boolean; ttlSeconds: number; threshold: number }> = {},
+  onSkip?: (reason: string) => void,
+) {
   const db = new GatewayDatabase(":memory:");
   const store = new SqliteCacheStore(db);
   const clock = new FixedClock(new Date("2026-02-01T10:00:00.000Z"));
@@ -25,6 +28,7 @@ function setup(options: Partial<{ enabled: boolean; ttlSeconds: number; threshol
       ttlSeconds: options.ttlSeconds ?? 3600,
       threshold: options.threshold ?? 0.93,
       hash: sha256,
+      ...(onSkip ? { onSkip } : {}),
     },
   });
 
@@ -168,6 +172,23 @@ describe("semantic cache", () => {
     clock.advance(61_000);
     expect(await store.prune(clock.now())).toBe(1);
     expect((await store.stats(clock.now())).entries).toBe(0);
+    db.close();
+  });
+
+  it("explains a refusal once instead of failing silently", async () => {
+    const reasons: string[] = [];
+    const { db, cache } = setup({}, (reason) => reasons.push(reason));
+    const request = chatRequest({ messages: [{ role: "user", content: "hello" }] });
+
+    // A reasoning model that spends its whole budget thinking returns no
+    // content. Replaying that would be worse than a miss, so it is refused.
+    expect(await cache.store(request, "   ", usage)).toBe(false);
+    expect(await cache.store(request, "", usage)).toBe(false);
+    expect(reasons).toEqual(["empty answer"]);
+
+    // The reason is reported once, not on every request.
+    expect(await cache.store(request, "answer", usage)).toBe(true);
+    expect(reasons).toEqual(["empty answer"]);
     db.close();
   });
 });

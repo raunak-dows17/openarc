@@ -63,6 +63,15 @@ export function createRuntime(
       ttlSeconds: config.cache.ttlSeconds,
       threshold: config.cache.threshold,
       hash: sha256,
+      onSkip: (reason) => {
+        // Only the surprising case is worth a warning: the others are normal.
+        if (reason !== "empty answer") return;
+        process.stderr.write(
+          "openarc: a response had no content, so it was not cached. " +
+            "A reasoning model may be spending the whole token budget on thinking; " +
+            "raise max_tokens or send reasoning_effort: \"none\".\n",
+        );
+      },
     },
   });
 

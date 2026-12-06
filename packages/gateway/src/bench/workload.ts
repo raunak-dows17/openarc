@@ -14,6 +14,12 @@ export interface WorkloadPrompt {
   /** Set when this is a rewording of another entry. */
   variantOf?: string;
   containsPii?: boolean;
+  /**
+   * Sent only in the semantic phase, after the seed has been cached. It is never
+   * sent in the direct, cold, or warm phases, so a hit can only come from the
+   * similarity search rather than an exact repeat.
+   */
+  probe?: boolean;
 }
 
 export const DEFAULT_WORKLOAD: WorkloadPrompt[] = [
@@ -63,6 +69,32 @@ export const DEFAULT_WORKLOAD: WorkloadPrompt[] = [
     prompt: "Format this contact for a ticket in one line: phone +91 98765 43210, card 4111 1111 1111 1111.",
     containsPii: true,
   },
+  // Never sent before the semantic phase. Each is a rewording of a seed above
+  // that clears the 0.93 threshold; a miss here is reported as a miss.
+  {
+    id: "tcp-udp-probe",
+    prompt: "TCP vs UDP: explain the difference briefly.",
+    variantOf: "tcp-udp",
+    probe: true,
+  },
+  {
+    id: "sql-second-probe",
+    prompt: "SQL only: how do I select the second highest salary per department?",
+    variantOf: "sql-second",
+    probe: true,
+  },
+  {
+    id: "cap-probe",
+    prompt: "Explain the CAP theorem to a backend developer in two sentences.",
+    variantOf: "cap",
+    probe: true,
+  },
+  {
+    id: "binary-search-probe",
+    prompt: "State binary search's time complexity and the reason, in one sentence.",
+    variantOf: "binary-search",
+    probe: true,
+  },
 ];
 
 export function parseWorkload(raw: string): WorkloadPrompt[] {
@@ -84,6 +116,7 @@ export function parseWorkload(raw: string): WorkloadPrompt[] {
       prompt: entry.prompt,
       ...(entry.variantOf ? { variantOf: entry.variantOf } : {}),
       ...(entry.containsPii ? { containsPii: true } : {}),
+      ...(entry.probe ? { probe: true } : {}),
     };
   });
 }

@@ -8,6 +8,11 @@ export interface SemanticCacheOptions {
   ttlSeconds: number;
   threshold: number;
   hash: (text: string) => string;
+  /**
+   * Called once per distinct reason a response was not stored. Without this a
+   * cache that never fills is indistinguishable from a cache that works.
+   */
+  onSkip?: (reason: string) => void;
 }
 
 export interface CacheDecision {
@@ -24,6 +29,7 @@ export interface CacheDecision {
  */
 export class SemanticCache {
   private embedderReady: boolean | undefined;
+  private readonly reported = new Set<string>();
 
   constructor(
     private readonly deps: {
@@ -33,6 +39,16 @@ export class SemanticCache {
       options: SemanticCacheOptions;
     },
   ) {}
+
+  /** Reports a skip reason at most once, so logs do not repeat per request. */
+  private decline(reason: string): false {
+    const { onSkip } = this.deps.options;
+    if (onSkip && !this.reported.has(reason)) {
+      this.reported.add(reason);
+      onSkip(reason);
+    }
+    return false;
+  }
 
   async lookup(request: ChatRequest): Promise<CacheDecision> {
     const { options } = this.deps;
@@ -66,12 +82,16 @@ export class SemanticCache {
 
   async store(request: ChatRequest, response: string, usage: TokenUsage): Promise<boolean> {
     const { options } = this.deps;
-    if (!options.enabled) return false;
-    if (!cacheable(request).ok) return false;
+    if (!options.enabled) return this.decline("cache disabled");
+
+    const eligibility = cacheable(request);
+    if (!eligibility.ok) return this.decline(eligibility.reason ?? "not cacheable");
 
     const key = promptKey(request);
-    if (isVolatile(key)) return false;
-    if (!response.trim()) return false;
+    if (isVolatile(key)) return this.decline("volatile prompt");
+    // A reasoning model can spend its whole budget thinking and return no
+    // answer. Replaying that would be worse than a miss, so it is not stored.
+    if (!response.trim()) return this.decline("empty answer");
 
     const now = this.deps.clock.now();
     let embedding: Float32Array | undefined;

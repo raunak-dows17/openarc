@@ -27,11 +27,13 @@ content() { python3 -c 'import json,sys; print(json.load(sys.stdin)["choices"][0
 header() { grep -i "^x-openarc-\(cache\|redacted\|latency\)" || true; }
 
 ask() {
+  # reasoning_effort "none" keeps a thinking model from spending the whole
+  # budget on chain of thought and answering with empty content.
   curl -sS --max-time 300 -D /tmp/openarc-demo-headers.txt \
     -X POST "${BASE}/v1/chat/completions" \
     -H 'content-type: application/json' \
     -H 'x-openarc-project: demo' \
-    -d "{\"model\":\"${MODEL}\",\"messages\":[{\"role\":\"user\",\"content\":\"$1\"}]}"
+    -d "{\"model\":\"${MODEL}\",\"messages\":[{\"role\":\"user\",\"content\":\"$1\"}],\"max_tokens\":256,\"reasoning_effort\":\"none\"}"
 }
 
 say "1. start the gateway"
@@ -45,7 +47,7 @@ done
 curl -sS "${BASE}/healthz"; echo
 
 say "2. ask once, with PII in the prompt"
-note "the model is slow here — this is the cost we are about to avoid"
+note "one model call — the cost we are about to avoid"
 ask "Draft a one-line note to raunak@example.com about the 192.168.1.42 server." | content
 header < /tmp/openarc-demo-headers.txt
 
