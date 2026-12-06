@@ -77,6 +77,8 @@ openarc status
 
 `reasoning_effort: "none"` is there because qwen3 is a thinking model: without it, a small `max_tokens` is spent on the chain of thought and the answer comes back empty. Drop it for models that do not reason, or raise `max_tokens` if you want the thinking.
 
+A recorded run is in [`demo.cast`](demo.cast) — 8 seconds, no edits. Re-record it with `asciinema rec --command "bash scripts/demo.sh" demo.cast`.
+
 Every response carries `x-openarc-cache`, `x-openarc-cache-kind`, `x-openarc-redacted`, and `x-openarc-latency-ms`, so the effect is visible without reading logs.
 
 ## Install
